@@ -1,0 +1,4 @@
+[size]
+# ADR-0089 code.size-signals: warn only. Defaults: ceiling 1000, growth 200 lines in 30 d,
+# function 100 lines, package group 300 lines.
+package_root = "internal"
