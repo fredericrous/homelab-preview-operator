@@ -64,7 +64,6 @@ jobs:
           echo "KUBEBUILDER_ASSETS=$(${{ github.workspace }}/bin/setup-envtest use 1.29.0 --bin-dir ${{ github.workspace }}/bin -p path)" >> "$GITHUB_ENV"
 
       - name: Run tests
-        if: ${{ !contains(fromJSON(steps.attest.outputs.gates), 'pre-push-go-test') }}
         run: |
           make test-unit
           make test-integration
