@@ -120,7 +120,7 @@ Deleting a CR before a verdict marks its check run `cancelled`.
 | flag | default | purpose |
 |---|---|---|
 | `--probe-image` | `curlimages/curl:8.11.1` | the probe container (shared with PreviewCheck) |
-| `--github-app-secret` | empty (reporting off) | `namespace/name` of the App credentials Secret |
+| `--github-app-secret` | empty (reporting off) | `namespace/name` of the App credentials Secret (no `/` in the name; a bad value exits 1 at start) |
 | `--github-api-base-url` | `https://api.github.com` | GitHub API base |
 | `--check-run-repo-prefix` | empty (any) | allowed `spec.report.repo` prefix, e.g. `owner/` |
 

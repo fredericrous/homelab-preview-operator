@@ -200,12 +200,16 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, nil
 		}
 
-		// Post a PR comment with the preview URL (once, non-blocking)
-		if annotations[PRCommentedAnnotation] != "true" && r.GitRepo != "" && r.ForgeTokenSecret.Name != "" {
+		// Post a PR comment with the preview URL (once, non-blocking). A failed
+		// post is retried after a minute: the comment is found by its marker
+		// and updated, so a retry never duplicates it.
+		commentFailed := false
+		if r.shouldPostComment(annotations) {
 			prNumber := strings.TrimPrefix(ks.Namespace, "preview-pr-")
 			previewURL := fmt.Sprintf("https://pr-%s-%s.%s", prNumber, appName, r.PreviewDomain)
 			if err := r.postPreviewComment(ctx, &ks, prNumber, appName, previewURL, log); err != nil {
 				log.Error(err, "Failed to post PR comment", "pr", prNumber)
+				commentFailed = true
 			} else {
 				annotations[PRCommentedAnnotation] = "true"
 				ks.SetAnnotations(annotations)
@@ -238,6 +242,9 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			log.Info("Re-applied HelmRelease preview values", "app", appName)
 			return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
 		}
+		if commentFailed {
+			return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -250,6 +257,13 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	log.Info("Successfully processed preview environment", "app", appName)
 	return ctrl.Result{}, nil
+}
+
+// shouldPostComment reports whether the preview-URL comment is still owed:
+// not posted yet, a forge repository configured, and a token Secret named by
+// --forge-token-secret. With no Secret named, PR comments are off.
+func (r *KustomizationReconciler) shouldPostComment(annotations map[string]string) bool {
+	return annotations[PRCommentedAnnotation] != "true" && r.GitRepo != "" && r.ForgeTokenSecret.Name != ""
 }
 
 // postPreviewComment resolves which forge to talk to and posts (or updates)

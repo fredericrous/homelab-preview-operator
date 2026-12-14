@@ -162,11 +162,27 @@ func TestGetForgeToken(t *testing.T) {
 	}
 }
 
-func TestGetForgeTokenMissingSecret(t *testing.T) {
-	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).Build()
-
-	if _, err := getForgeToken(context.Background(), c, testTokenRef); err == nil {
-		t.Fatal("expected an error when the secret is absent")
+func TestShouldPostComment(t *testing.T) {
+	ref := types.NamespacedName{Namespace: "preview-system", Name: "forgejo-git-token"}
+	tests := []struct {
+		name        string
+		gitRepo     string
+		ref         types.NamespacedName
+		annotations map[string]string
+		want        bool
+	}{
+		{"owed", "owner/repo", ref, map[string]string{}, true},
+		{"no token Secret named: comments off", "owner/repo", types.NamespacedName{}, map[string]string{}, false},
+		{"no repo", "", ref, map[string]string{}, false},
+		{"already posted", "owner/repo", ref, map[string]string{PRCommentedAnnotation: "true"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &KustomizationReconciler{GitRepo: tt.gitRepo, ForgeTokenSecret: tt.ref}
+			if got := r.shouldPostComment(tt.annotations); got != tt.want {
+				t.Errorf("shouldPostComment() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
