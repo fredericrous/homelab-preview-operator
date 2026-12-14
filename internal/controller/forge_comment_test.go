@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
@@ -120,6 +121,8 @@ func TestAPIBaseURLFromCloneURL(t *testing.T) {
 	}
 }
 
+var testTokenRef = types.NamespacedName{Namespace: "preview-system", Name: "forgejo-git-token"}
+
 func TestGetForgeToken(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -137,12 +140,12 @@ func TestGetForgeToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			secret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "preview-pr-7"},
+				ObjectMeta: metav1.ObjectMeta{Name: "forgejo-git-token", Namespace: "preview-system"},
 				Data:       tt.data,
 			}
 			c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(secret).Build()
 
-			token, err := getForgeToken(context.Background(), c, "preview-pr-7")
+			token, err := getForgeToken(context.Background(), c, testTokenRef)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected an error, got token %q", token)
@@ -162,8 +165,66 @@ func TestGetForgeToken(t *testing.T) {
 func TestGetForgeTokenMissingSecret(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).Build()
 
-	if _, err := getForgeToken(context.Background(), c, "preview-pr-7"); err == nil {
+	if _, err := getForgeToken(context.Background(), c, testTokenRef); err == nil {
 		t.Fatal("expected an error when the secret is absent")
+	}
+}
+
+func TestGetForgeTokenMissingNamedSecretIgnoresPreviewGithubToken(t *testing.T) {
+	preview := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "preview-pr-7"},
+		Data:       map[string][]byte{"password": []byte("token-from-preview-ns")},
+	}
+	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(preview).Build()
+
+	_, err := getForgeToken(context.Background(), c, testTokenRef)
+	if err == nil {
+		t.Fatal("expected an error when the named secret is absent")
+	}
+	if !strings.Contains(err.Error(), "preview-system/forgejo-git-token") {
+		t.Errorf("error does not name the secret: %v", err)
+	}
+	if strings.Contains(err.Error(), "token-from-preview-ns") {
+		t.Errorf("error leaks token text: %v", err)
+	}
+}
+
+func TestPostPRCommentUsesOnlyNamedSecret(t *testing.T) {
+	var authorizations []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode([]forgeComment{})
+		case http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"id": 2}`))
+		}
+	}))
+	defer server.Close()
+
+	tokenA := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "preview-pr-7"},
+		Data:       map[string][]byte{"password": []byte("token-A")},
+	}
+	tokenB := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "forgejo-git-token", Namespace: "preview-system"},
+		Data:       map[string][]byte{"password": []byte("token-B")},
+	}
+	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(tokenA, tokenB).Build()
+
+	forge := ForgeConfig{Provider: ProviderGitea, APIBaseURL: server.URL, Repo: "fredericrous/homelab"}
+	if err := PostPRComment(context.Background(), c, testTokenRef, forge, "7", "myapp", "https://pr-7-myapp.daddyshome.fr", logr.Discard()); err != nil {
+		t.Fatalf("PostPRComment: %v", err)
+	}
+	if len(authorizations) == 0 {
+		t.Fatal("server received no requests")
+	}
+	for _, got := range authorizations {
+		if got != "token token-B" {
+			t.Errorf("Authorization = %q, want token B only", got)
+		}
 	}
 }
 
@@ -296,13 +357,13 @@ func TestPostPRCommentCreatesOnForgejo(t *testing.T) {
 	defer server.Close()
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "preview-pr-7"},
+		ObjectMeta: metav1.ObjectMeta{Name: "forgejo-git-token", Namespace: "preview-system"},
 		Data:       map[string][]byte{"token": []byte("forgejo-token")},
 	}
 	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(secret).Build()
 
 	forge := ForgeConfig{Provider: ProviderGitea, APIBaseURL: server.URL, Repo: "fredericrous/homelab"}
-	err := PostPRComment(context.Background(), c, "preview-pr-7", forge, "7", "myapp", "https://pr-7-myapp.daddyshome.fr", logr.Discard())
+	err := PostPRComment(context.Background(), c, testTokenRef, forge, "7", "myapp", "https://pr-7-myapp.daddyshome.fr", logr.Discard())
 	if err != nil {
 		t.Fatalf("PostPRComment: %v", err)
 	}
@@ -336,13 +397,13 @@ func TestPostPRCommentUpdatesExistingOnForgejo(t *testing.T) {
 	defer server.Close()
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "preview-pr-7"},
+		ObjectMeta: metav1.ObjectMeta{Name: "forgejo-git-token", Namespace: "preview-system"},
 		Data:       map[string][]byte{"password": []byte("forgejo-token")},
 	}
 	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(secret).Build()
 
 	forge := ForgeConfig{Provider: ProviderGitea, APIBaseURL: server.URL, Repo: "fredericrous/homelab"}
-	err := PostPRComment(context.Background(), c, "preview-pr-7", forge, "7", "myapp", "https://pr-7-myapp.daddyshome.fr", logr.Discard())
+	err := PostPRComment(context.Background(), c, testTokenRef, forge, "7", "myapp", "https://pr-7-myapp.daddyshome.fr", logr.Discard())
 	if err != nil {
 		t.Fatalf("PostPRComment: %v", err)
 	}
@@ -357,13 +418,13 @@ func TestPostPRCommentUpdatesExistingOnForgejo(t *testing.T) {
 
 func TestPostPRCommentRejectsUnknownProvider(t *testing.T) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "preview-pr-7"},
+		ObjectMeta: metav1.ObjectMeta{Name: "forgejo-git-token", Namespace: "preview-system"},
 		Data:       map[string][]byte{"password": []byte("t")},
 	}
 	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(secret).Build()
 
 	forge := ForgeConfig{Provider: "svn", Repo: "owner/repo"}
-	err := PostPRComment(context.Background(), c, "preview-pr-7", forge, "7", "myapp", "https://example.test", logr.Discard())
+	err := PostPRComment(context.Background(), c, testTokenRef, forge, "7", "myapp", "https://example.test", logr.Discard())
 	if err == nil {
 		t.Fatal("expected an error for an unsupported provider")
 	}

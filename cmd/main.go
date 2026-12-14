@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 
@@ -53,6 +54,7 @@ func main() {
 	var probeImage string
 	var cveEnrichmentURL string
 	var githubAppSecret string
+	var forgeTokenSecret string
 	var githubAPIBaseURL string
 	var checkRunRepoPrefix string
 
@@ -77,6 +79,9 @@ func main() {
 		"namespace/name of the Secret holding the GitHub App credentials (githubAppID, "+
 			"githubAppInstallationID, githubAppPrivateKey) used to publish MigrationCheck verdicts as check runs. "+
 			"Empty disables reporting. The Secret is chosen here, never by a CR.")
+	flag.StringVar(&forgeTokenSecret, "forge-token-secret", "",
+		"namespace/name of the Secret holding the forge token for the PR comment (keys password, then token); "+
+			"a reference, never the token; chosen here, never by a CR; empty disables PR comments")
 	flag.StringVar(&githubAPIBaseURL, "github-api-base-url", githubapp.DefaultBaseURL,
 		"GitHub API base URL for check runs.")
 	flag.StringVar(&checkRunRepoPrefix, "check-run-repo-prefix", "",
@@ -88,6 +93,24 @@ func main() {
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+
+	var githubAppSecretRef, forgeTokenSecretRef types.NamespacedName
+	if githubAppSecret != "" {
+		ref, err := parseNamespacedName("--github-app-secret", githubAppSecret)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		githubAppSecretRef = ref
+	}
+	if forgeTokenSecret != "" {
+		ref, err := parseNamespacedName("--forge-token-secret", forgeTokenSecret)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		forgeTokenSecretRef = ref
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
@@ -132,6 +155,8 @@ func main() {
 		GitRepo:       gitRepo,
 		GitProvider:   gitProvider,
 		GitAPIBaseURL: gitAPIBaseURL,
+
+		ForgeTokenSecret: forgeTokenSecretRef,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Kustomization")
 		os.Exit(1)
@@ -143,17 +168,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	if forgeTokenSecretRef.Name == "" {
+		setupLog.Info("no --forge-token-secret configured; PR comments are disabled")
+	}
+
 	// A nil reporter is meaningful: MigrationCheck verdicts stay in status only.
 	var reporter controller.CheckRunReporter
-	if githubAppSecret != "" {
-		ns, name, ok := strings.Cut(githubAppSecret, "/")
-		if !ok || ns == "" || name == "" {
-			setupLog.Error(nil, "--github-app-secret must be namespace/name", "value", githubAppSecret)
-			os.Exit(1)
-		}
+	if githubAppSecretRef.Name != "" {
 		reporter = &controller.GitHubAppReporter{
 			Reader:     mgr.GetClient(),
-			SecretRef:  types.NamespacedName{Namespace: ns, Name: name},
+			SecretRef:  githubAppSecretRef,
 			API:        githubapp.NewClient(githubAPIBaseURL, nil, nil),
 			RepoPrefix: checkRunRepoPrefix,
 		}
@@ -211,4 +235,15 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// parseNamespacedName reads a "namespace/name" flag value. Both parts must be
+// non-empty and the name must not contain a '/'.
+func parseNamespacedName(flagName, value string) (types.NamespacedName, error) {
+	namespace, name, found := strings.Cut(value, "/")
+	if !found || namespace == "" || name == "" || strings.Contains(name, "/") {
+		return types.NamespacedName{}, fmt.Errorf(
+			"%s: bad value %q, want namespace/name such as preview-system/forgejo-git-token", flagName, value)
+	}
+	return types.NamespacedName{Namespace: namespace, Name: name}, nil
 }

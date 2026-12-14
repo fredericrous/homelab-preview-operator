@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -65,6 +66,9 @@ type KustomizationReconciler struct {
 	// for GitHub, and for Gitea/Forgejo the host of the Flux GitRepository the
 	// preview Kustomization syncs from.
 	GitAPIBaseURL string
+	// ForgeTokenSecret names the Secret holding the forge token for the PR
+	// comment. An empty Name disables PR comments.
+	ForgeTokenSecret types.NamespacedName
 }
 
 // +kubebuilder:rbac:groups=kustomize.toolkit.fluxcd.io,resources=kustomizations,verbs=get;list;watch;update;patch
@@ -197,7 +201,7 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 
 		// Post a PR comment with the preview URL (once, non-blocking)
-		if annotations[PRCommentedAnnotation] != "true" && r.GitRepo != "" {
+		if annotations[PRCommentedAnnotation] != "true" && r.GitRepo != "" && r.ForgeTokenSecret.Name != "" {
 			prNumber := strings.TrimPrefix(ks.Namespace, "preview-pr-")
 			previewURL := fmt.Sprintf("https://pr-%s-%s.%s", prNumber, appName, r.PreviewDomain)
 			if err := r.postPreviewComment(ctx, &ks, prNumber, appName, previewURL, log); err != nil {
@@ -255,7 +259,7 @@ func (r *KustomizationReconciler) postPreviewComment(ctx context.Context, ks *ku
 	if err != nil {
 		return fmt.Errorf("resolving forge API endpoint: %w", err)
 	}
-	return PostPRComment(ctx, r.Client, ks.Namespace, forge, prNumber, appName, previewURL, log)
+	return PostPRComment(ctx, r.Client, r.ForgeTokenSecret, forge, prNumber, appName, previewURL, log)
 }
 
 // forgeConfig resolves the forge the PR lives on. For Gitea/Forgejo with no

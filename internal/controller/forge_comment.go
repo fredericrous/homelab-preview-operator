@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -77,9 +78,10 @@ func newCommentClient(cfg ForgeConfig, token string) (commentClient, error) {
 	}
 }
 
-// PostPRComment posts or updates the preview-URL comment on the PR.
-func PostPRComment(ctx context.Context, k8sClient client.Client, namespace string, forge ForgeConfig, prNumber, appName, previewURL string, log logr.Logger) error {
-	token, err := getForgeToken(ctx, k8sClient, namespace)
+// PostPRComment posts or updates the preview-URL comment on the PR, using the
+// forge token held by the operator-chosen Secret tokenRef.
+func PostPRComment(ctx context.Context, k8sClient client.Client, tokenRef types.NamespacedName, forge ForgeConfig, prNumber, appName, previewURL string, log logr.Logger) error {
+	token, err := getForgeToken(ctx, k8sClient, tokenRef)
 	if err != nil {
 		return fmt.Errorf("getting forge token: %w", err)
 	}
@@ -105,14 +107,13 @@ func PostPRComment(ctx context.Context, k8sClient client.Client, namespace strin
 	return forgeClient.CreateComment(ctx, forge.Repo, prNumber, body)
 }
 
-// getForgeToken reads the forge API token from the github-token secret in the
-// given namespace. The secret keeps its historical name; Gitea/Forgejo tokens
-// go in the same place, under either the "password" or "token" key.
-func getForgeToken(ctx context.Context, k8sClient client.Client, namespace string) (string, error) {
+// getForgeToken reads the forge API token from the Secret tokenRef, under the
+// "password" key and then the "token" key. Errors name the Secret, never the
+// token.
+func getForgeToken(ctx context.Context, k8sClient client.Client, tokenRef types.NamespacedName) (string, error) {
 	var secret corev1.Secret
-	key := client.ObjectKey{Namespace: namespace, Name: "github-token"}
-	if err := k8sClient.Get(ctx, key, &secret); err != nil {
-		return "", fmt.Errorf("reading github-token secret: %w", err)
+	if err := k8sClient.Get(ctx, tokenRef, &secret); err != nil {
+		return "", fmt.Errorf("reading forge token secret %s: %w", tokenRef, err)
 	}
 
 	for _, dataKey := range []string{"password", "token"} {
@@ -121,7 +122,7 @@ func getForgeToken(ctx context.Context, k8sClient client.Client, namespace strin
 		}
 	}
 
-	return "", fmt.Errorf("github-token secret missing 'password' or 'token' key")
+	return "", fmt.Errorf("forge token secret %s has no non-empty 'password' or 'token' key", tokenRef)
 }
 
 // buildCommentBody constructs the markdown comment body with a preview URL.
