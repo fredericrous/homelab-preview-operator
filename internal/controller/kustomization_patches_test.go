@@ -9,6 +9,29 @@ import (
 	v1 "github.com/fredericrous/homelab-preview-operator/api/v1"
 )
 
+// TestStripPatchesCoverPolicyKinds pins t37: an adopter's NetworkPolicy and CiliumNetworkPolicy
+// are deleted from every preview, so a preview cannot widen the isolateEgress fence.
+func TestStripPatchesCoverPolicyKinds(t *testing.T) {
+	want := map[string]bool{
+		"networking.k8s.io/NetworkPolicy": false,
+		"cilium.io/CiliumNetworkPolicy":   false,
+	}
+	for _, p := range generateStripPatches() {
+		key := p.Target.Group + "/" + p.Target.Kind
+		if _, ok := want[key]; ok {
+			want[key] = true
+			if !strings.Contains(p.Patch, "$patch: delete") {
+				t.Errorf("%s strip patch lacks $patch: delete", key)
+			}
+		}
+	}
+	for key, found := range want {
+		if !found {
+			t.Errorf("no strip patch for %s", key)
+		}
+	}
+}
+
 func TestGenerateStripPatches(t *testing.T) {
 	patches := generateStripPatches()
 
