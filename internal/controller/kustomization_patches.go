@@ -36,6 +36,11 @@ var stripTargets = []infrastructureStripTarget{
 	{Group: "batch", Kind: "Job"},
 	{Group: "generators.external-secrets.io", Kind: "Password"},
 	{Group: "postgresql.cnpg.io", Kind: "Database"},
+	// An adopter's policy is additive: it would widen the isolateEgress fence (preview-egress-fence),
+	// which this operator writes itself and never renders through the Kustomization, so stripping
+	// the adopter's copies leaves the fence intact.
+	{Group: "networking.k8s.io", Kind: "NetworkPolicy"},
+	{Group: "cilium.io", Kind: "CiliumNetworkPolicy"},
 	// Prod's static PersistentVolumes are cluster-scoped; a prune of the preview must never delete them.
 	{Group: "", Kind: "PersistentVolume"},
 }
@@ -434,85 +439,100 @@ func buildAllPatches(appName, prNumber, namespace, previewDomain string, config 
 	allPatches = append(allPatches, generateNFSClaimStripPatches(config.Spec.NFSVolumes)...)
 
 	// 2. App-specific patches based on deployment type
-	switch config.Spec.DeploymentType {
-	case v1.DeploymentTypeHelm:
-		h := &PreviewHandler{previewDomain: previewDomain}
+	if config.Spec.DeploymentType == v1.DeploymentTypeHelm {
+		allPatches = append(allPatches, helmAppPatches(appName, prNumber, namespace, previewDomain, config, dbCreds)...)
+	} else {
+		allPatches = append(allPatches, plainAppPatches(appName, prNumber, namespace, previewDomain, config, volumePatches)...)
+	}
 
-		// Strip valuesFrom — ExternalSecrets are removed in preview, so
-		// secrets referenced by valuesFrom won't exist. DB credentials are
-		// injected directly via Helm value patches instead.
-		allPatches = append(allPatches, *generateValuesFromStripPatch(appName))
+	return allPatches
+}
 
-		// Helm value patches (simple dot-paths for HelmRelease spec.values)
-		if config.Spec.HelmValues != nil {
-			valuePatches := h.buildHelmValuePatches(namespace, appName, prNumber, config, dbCreds)
-			if p := generateHelmValuePatches(appName, valuePatches); p != nil {
-				allPatches = append(allPatches, *p)
-			}
-		}
+// helmAppPatches are the patches of a Helm-deployed app: valuesFrom is stripped, and its
+// values and env overrides are rendered for the preview.
+func helmAppPatches(appName, prNumber, namespace, previewDomain string, config *v1.PreviewConfig, dbCreds *DBCredentials) []kustomize.Patch {
+	var allPatches []kustomize.Patch
+	h := &PreviewHandler{previewDomain: previewDomain}
 
-		// Env var overrides via postRenderers (for values injected as container env vars)
-		if config.Spec.EnvMapping != nil {
-			envPatches := h.buildEnvPatches(namespace, appName, prNumber, config)
+	// Strip valuesFrom — ExternalSecrets are removed in preview, so
+	// secrets referenced by valuesFrom won't exist. DB credentials are
+	// injected directly via Helm value patches instead.
+	allPatches = append(allPatches, *generateValuesFromStripPatch(appName))
 
-			// Override OIDC secret name to include PR number
-			for i := range envPatches {
-				if envPatches[i].Name == config.Spec.EnvMapping.OIDCClientSecret {
-					envPatches[i].ValueFrom = &corev1.EnvVarSource{
-						SecretKeyRef: &corev1.SecretKeySelector{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: fmt.Sprintf("preview-oidc-client-secret-%s", prNumber),
-							},
-							Key: "client_secret",
-						},
-					}
-				}
-			}
-
-			containerNames := config.Spec.EnvMapping.ContainerNames
-			if p := generatePostRendererPatch(appName, containerNames, envPatches); p != nil {
-				allPatches = append(allPatches, *p)
-			}
-		}
-
-	default:
-		// Strip backup/sidecar containers (e.g. litestream) so the preview can't
-		// write the cloned data back to a production bucket.
-		if config.Spec.DeploymentPatch != nil {
-			if p := generateContainerStripPatch(appName,
-				config.Spec.DeploymentPatch.RemoveContainers,
-				config.Spec.DeploymentPatch.RemoveInitContainers); p != nil {
-				allPatches = append(allPatches, *p)
-			}
-		}
-
-		allPatches = append(allPatches, volumePatches...)
-
-		if config.Spec.EnvMapping != nil {
-			h := &PreviewHandler{previewDomain: previewDomain}
-			envPatches := h.buildEnvPatches(namespace, appName, prNumber, config)
-
-			// Update OIDC secret references to use operator-created secret
-			for i := range envPatches {
-				if envPatches[i].Name == config.Spec.EnvMapping.OIDCClientSecret {
-					envPatches[i].ValueFrom = &corev1.EnvVarSource{
-						SecretKeyRef: &corev1.SecretKeySelector{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: fmt.Sprintf("preview-oidc-client-secret-%s", prNumber),
-							},
-							Key: "client_secret",
-						},
-					}
-				}
-			}
-
-			containerNames := config.Spec.EnvMapping.ContainerNames
-			if p := generateDeploymentEnvPatches(appName, containerNames, envPatches); p != nil {
-				allPatches = append(allPatches, *p)
-			}
+	// Helm value patches (simple dot-paths for HelmRelease spec.values)
+	if config.Spec.HelmValues != nil {
+		valuePatches := h.buildHelmValuePatches(namespace, appName, prNumber, config, dbCreds)
+		if p := generateHelmValuePatches(appName, valuePatches); p != nil {
+			allPatches = append(allPatches, *p)
 		}
 	}
 
+	// Env var overrides via postRenderers (for values injected as container env vars)
+	if config.Spec.EnvMapping != nil {
+		envPatches := h.buildEnvPatches(namespace, appName, prNumber, config)
+
+		// Override OIDC secret name to include PR number
+		for i := range envPatches {
+			if envPatches[i].Name == config.Spec.EnvMapping.OIDCClientSecret {
+				envPatches[i].ValueFrom = &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: fmt.Sprintf("preview-oidc-client-secret-%s", prNumber),
+						},
+						Key: "client_secret",
+					},
+				}
+			}
+		}
+
+		containerNames := config.Spec.EnvMapping.ContainerNames
+		if p := generatePostRendererPatch(appName, containerNames, envPatches); p != nil {
+			allPatches = append(allPatches, *p)
+		}
+	}
+	return allPatches
+}
+
+// plainAppPatches are the patches of a non-Helm app: its backup and sidecar containers are
+// stripped, its volumes kept as given, and its env overrides rendered on the Deployment.
+func plainAppPatches(appName, prNumber, namespace, previewDomain string, config *v1.PreviewConfig, volumePatches []kustomize.Patch) []kustomize.Patch {
+	var allPatches []kustomize.Patch
+
+	// Strip backup/sidecar containers (e.g. litestream) so the preview can't
+	// write the cloned data back to a production bucket.
+	if config.Spec.DeploymentPatch != nil {
+		if p := generateContainerStripPatch(appName,
+			config.Spec.DeploymentPatch.RemoveContainers,
+			config.Spec.DeploymentPatch.RemoveInitContainers); p != nil {
+			allPatches = append(allPatches, *p)
+		}
+	}
+
+	allPatches = append(allPatches, volumePatches...)
+
+	if config.Spec.EnvMapping != nil {
+		h := &PreviewHandler{previewDomain: previewDomain}
+		envPatches := h.buildEnvPatches(namespace, appName, prNumber, config)
+
+		// Update OIDC secret references to use operator-created secret
+		for i := range envPatches {
+			if envPatches[i].Name == config.Spec.EnvMapping.OIDCClientSecret {
+				envPatches[i].ValueFrom = &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: fmt.Sprintf("preview-oidc-client-secret-%s", prNumber),
+						},
+						Key: "client_secret",
+					},
+				}
+			}
+		}
+
+		containerNames := config.Spec.EnvMapping.ContainerNames
+		if p := generateDeploymentEnvPatches(appName, containerNames, envPatches); p != nil {
+			allPatches = append(allPatches, *p)
+		}
+	}
 	return allPatches
 }
 
