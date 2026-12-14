@@ -77,6 +77,10 @@ config:
   # Empty disables reporting. The operator chooses this Secret; a
   # MigrationCheck cannot point it at another one.
   githubAppSecret: ""
+  # namespace/name of the Secret holding the forge token for the PR comment
+  # (keys `password`, then `token`). A reference, never the token. Empty
+  # disables PR comments. The operator chooses this Secret; a CR cannot.
+  forgeTokenSecret: ""
   # GitHub API base URL for check runs.
   githubApiBaseUrl: ""
   # Only MigrationChecks whose spec.report.repo starts with this prefix

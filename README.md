@@ -179,9 +179,16 @@ Kustomization syncs from (e.g. `https://git.example.com/owner/repo.git` →
 `https://git.example.com/api/v1`). Set `--git-api-base-url` explicitly when the
 API lives somewhere else.
 
-The API token is read from the `github-token` secret in the preview namespace
-(the name is historical — Forgejo tokens go in the same place), under either the
-`password` or the `token` key.
+The forge token is read from the Secret named by `--forge-token-secret`
+(`namespace/name`, e.g. `preview-system/forgejo-git-token`; chart value
+`config.forgeTokenSecret`), under the `password` key, then the `token` key. The
+flag holds a reference, never the token, and only the operator's configuration
+chooses it, never a CR. When the flag is unset, PR comments are disabled.
+
+**Upgrade note:** from v0.12.0 the token is no longer read from the preview
+namespace's `github-token`. Set `--forge-token-secret` (chart
+`config.forgeTokenSecret`) or PR comments stop. `--github-app-secret` now also
+rejects a `/` in the name (`namespace/name` only).
 
 ## Requirements
 
@@ -209,6 +216,7 @@ make deploy
 |------|---------|-------------|
 | `--preview-domain` | `daddyshome.fr` | Domain for preview URLs |
 | `--github-repo` | `fredericrous/homelab` | Repository (`owner/repo`) PR comments are posted to; empty disables commenting |
+| `--forge-token-secret` | _(empty)_ | `namespace/name` of the Secret holding the forge token for PR comments (keys `password`, then `token`); empty disables PR comments |
 | `--git-provider` | `github` | Forge API flavour: `github` or `gitea` (Forgejo speaks the Gitea API) |
 | `--git-api-base-url` | _(empty)_ | Forge API base URL. Empty means `https://api.github.com` for `github`; for `gitea` it is derived from the Flux GitRepository the preview syncs from |
 | `--leader-elect` | `false` | Enable leader election |
