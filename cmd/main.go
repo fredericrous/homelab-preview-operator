@@ -43,6 +43,20 @@ func init() {
 	utilruntime.Must(previewv1.AddToScheme(scheme))
 }
 
+// optionalSecretRef parses a namespace/name flag value; an empty value is the
+// zero reference. A malformed value prints one stderr line and exits 1.
+func optionalSecretRef(flagName, value string) types.NamespacedName {
+	if value == "" {
+		return types.NamespacedName{}
+	}
+	ref, err := parseNamespacedName(flagName, value)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return ref
+}
+
 func main() {
 	var metricsAddr string
 	var enableLeaderElection bool
@@ -94,23 +108,8 @@ func main() {
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
-	var githubAppSecretRef, forgeTokenSecretRef types.NamespacedName
-	if githubAppSecret != "" {
-		ref, err := parseNamespacedName("--github-app-secret", githubAppSecret)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		githubAppSecretRef = ref
-	}
-	if forgeTokenSecret != "" {
-		ref, err := parseNamespacedName("--forge-token-secret", forgeTokenSecret)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		forgeTokenSecretRef = ref
-	}
+	githubAppSecretRef := optionalSecretRef("--github-app-secret", githubAppSecret)
+	forgeTokenSecretRef := optionalSecretRef("--forge-token-secret", forgeTokenSecret)
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 

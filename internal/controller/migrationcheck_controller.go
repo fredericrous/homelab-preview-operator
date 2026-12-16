@@ -94,18 +94,7 @@ func (r *MigrationCheckReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Deletion: run teardown via finalizer.
 	if !mc.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(mc, migrationCheckFinalizer) {
-			r.reportCancelled(ctx, mc)
-			if err := r.teardown(ctx, log, mc); err != nil {
-				log.Error(err, "teardown failed, will retry")
-				return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-			}
-			controllerutil.RemoveFinalizer(mc, migrationCheckFinalizer)
-			if err := r.Update(ctx, mc); err != nil {
-				return requeueOnConflict(err)
-			}
-		}
-		return ctrl.Result{}, nil
+		return r.reconcileDelete(ctx, log, mc)
 	}
 
 	// Ensure finalizer before creating any external resources.
@@ -123,6 +112,29 @@ func (r *MigrationCheckReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, mc))
 	}
 
+	return r.dispatchPhase(ctx, log, mc)
+}
+
+// reconcileDelete reports the cancellation, tears the clone down and drops the
+// finalizer.
+func (r *MigrationCheckReconciler) reconcileDelete(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(mc, migrationCheckFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	r.reportCancelled(ctx, mc)
+	if err := r.teardown(ctx, log, mc); err != nil {
+		log.Error(err, "teardown failed, will retry")
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	controllerutil.RemoveFinalizer(mc, migrationCheckFinalizer)
+	if err := r.Update(ctx, mc); err != nil {
+		return requeueOnConflict(err)
+	}
+	return ctrl.Result{}, nil
+}
+
+// dispatchPhase runs the step for the check's current phase.
+func (r *MigrationCheckReconciler) dispatchPhase(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck) (ctrl.Result, error) {
 	switch mc.Status.Phase {
 	case "", previewv1.MigrationCheckPending:
 		return r.provision(ctx, log, mc)

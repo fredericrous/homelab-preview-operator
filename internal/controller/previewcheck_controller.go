@@ -138,17 +138,7 @@ func (r *PreviewCheckReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Deletion first: the Jobs live in a namespace this CR does not own, so
 	// nothing else reaps them.
 	if !pc.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(pc, previewCheckFinalizer) {
-			if err := r.teardown(ctx, log, pc); err != nil {
-				log.Error(err, "teardown failed, will retry")
-				return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-			}
-			controllerutil.RemoveFinalizer(pc, previewCheckFinalizer)
-			if err := r.Update(ctx, pc); err != nil {
-				return requeueOnConflict(err)
-			}
-		}
-		return ctrl.Result{}, nil
+		return r.reconcileDelete(ctx, log, pc)
 	}
 
 	// Finalizer before any side effect, so a CR deleted between "Job created"
@@ -164,47 +154,11 @@ func (r *PreviewCheckReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	spec := pc.Spec.Defaulted()
 	now := r.Clock.Now()
 
-	// Terminal phases are never left. The only thing that still happens to a
-	// terminal CR is the self-delete backstop, well after its TTL.
-	if pc.Status.Phase.IsTerminal() {
-		if pc.Status.ExpiresAt != nil && now.After(pc.Status.ExpiresAt.Add(selfDeleteGrace)) {
-			log.Info("deleting terminal PreviewCheck past its TTL grace", "phase", pc.Status.Phase)
-			return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, pc))
-		}
-		return ctrl.Result{}, nil
+	if res, done, err := r.guardLifecycle(ctx, log, pc, spec, now); done || err != nil {
+		return res, err
 	}
 
-	// First pass: stamp the clock the whole run is measured against.
-	if pc.Status.StartedAt == nil {
-		pc.Status.StartedAt = &metav1.Time{Time: now}
-		pc.Status.ExpiresAt = &metav1.Time{Time: now.Add(time.Duration(spec.TTLSeconds) * time.Second)}
-		return r.publish(ctx, log, pc, statusUpdate{
-			phase:   previewv1.PreviewCheckPending,
-			reason:  previewv1.ReasonPending,
-			message: "waiting for the preview environment",
-			requeue: 5 * time.Second,
-		})
-	}
-
-	// TTL: an abandoned check stops costing reconciles.
-	if pc.Status.ExpiresAt != nil && !now.Before(pc.Status.ExpiresAt.Time) {
-		return r.publish(ctx, log, pc, statusUpdate{
-			phase:   previewv1.PreviewCheckExpired,
-			reason:  previewv1.ReasonTimeout,
-			message: "TTL expired before a verdict was reached",
-		})
-	}
-
-	elapsed := now.Sub(pc.Status.StartedAt.Time)
-	deadline := pc.Status.StartedAt.Add(time.Duration(spec.TimeoutSeconds) * time.Second)
-	env := &checkEnv{
-		now:          now,
-		elapsed:      elapsed,
-		pastDeadline: !now.Before(deadline),
-		prNumber:     spec.PRNumber,
-		nsName:       fmt.Sprintf("%s%d", previewNamespacePrefix, spec.PRNumber),
-		id:           previewcheck.CheckID(string(pc.UID), pc.Name),
-	}
+	env := newCheckEnv(pc, spec, now)
 
 	// One cached Namespace Get serves three questions: does the preview exist,
 	// is it really a preview namespace, and which app does it hold.
@@ -219,6 +173,73 @@ func (r *PreviewCheckReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	return r.runChecks(ctx, log, pc, spec, env)
+}
+
+// reconcileDelete tears down the check's Jobs and drops the finalizer.
+func (r *PreviewCheckReconciler) reconcileDelete(ctx context.Context, log logr.Logger, pc *previewv1.PreviewCheck) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(pc, previewCheckFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	if err := r.teardown(ctx, log, pc); err != nil {
+		log.Error(err, "teardown failed, will retry")
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+	}
+	controllerutil.RemoveFinalizer(pc, previewCheckFinalizer)
+	if err := r.Update(ctx, pc); err != nil {
+		return requeueOnConflict(err)
+	}
+	return ctrl.Result{}, nil
+}
+
+// guardLifecycle answers the terminal, first-pass and TTL cases. done reports
+// that the pass ends here with res.
+func (r *PreviewCheckReconciler) guardLifecycle(ctx context.Context, log logr.Logger, pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, now time.Time) (ctrl.Result, bool, error) {
+	// Terminal phases are never left. The only thing that still happens to a
+	// terminal CR is the self-delete backstop, well after its TTL.
+	if pc.Status.Phase.IsTerminal() {
+		if pc.Status.ExpiresAt != nil && now.After(pc.Status.ExpiresAt.Add(selfDeleteGrace)) {
+			log.Info("deleting terminal PreviewCheck past its TTL grace", "phase", pc.Status.Phase)
+			return ctrl.Result{}, true, client.IgnoreNotFound(r.Delete(ctx, pc))
+		}
+		return ctrl.Result{}, true, nil
+	}
+
+	// First pass: stamp the clock the whole run is measured against.
+	if pc.Status.StartedAt == nil {
+		pc.Status.StartedAt = &metav1.Time{Time: now}
+		pc.Status.ExpiresAt = &metav1.Time{Time: now.Add(time.Duration(spec.TTLSeconds) * time.Second)}
+		res, err := r.publish(ctx, log, pc, statusUpdate{
+			phase:   previewv1.PreviewCheckPending,
+			reason:  previewv1.ReasonPending,
+			message: "waiting for the preview environment",
+			requeue: 5 * time.Second,
+		})
+		return res, true, err
+	}
+
+	// TTL: an abandoned check stops costing reconciles.
+	if pc.Status.ExpiresAt != nil && !now.Before(pc.Status.ExpiresAt.Time) {
+		res, err := r.publish(ctx, log, pc, statusUpdate{
+			phase:   previewv1.PreviewCheckExpired,
+			reason:  previewv1.ReasonTimeout,
+			message: "TTL expired before a verdict was reached",
+		})
+		return res, true, err
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// newCheckEnv builds the context one reconcile pass runs against.
+func newCheckEnv(pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, now time.Time) *checkEnv {
+	deadline := pc.Status.StartedAt.Add(time.Duration(spec.TimeoutSeconds) * time.Second)
+	return &checkEnv{
+		now:          now,
+		elapsed:      now.Sub(pc.Status.StartedAt.Time),
+		pastDeadline: !now.Before(deadline),
+		prNumber:     spec.PRNumber,
+		nsName:       fmt.Sprintf("%s%d", previewNamespacePrefix, spec.PRNumber),
+		id:           previewcheck.CheckID(string(pc.UID), pc.Name),
+	}
 }
 
 // checkEnv is the resolved context one reconcile pass runs against.

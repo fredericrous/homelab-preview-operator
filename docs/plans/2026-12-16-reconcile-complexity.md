@@ -1,7 +1,7 @@
 ---
 canonical: homelab:docs/plans/2026-12-16-reconcile-complexity.md
 phases: [1]
-status: open
+status: done
 branch: prog/follow-ups/t67-preview-operator-reconcile-complexity
 repos: [homelab-preview-operator]
 adrs: []
@@ -29,5 +29,5 @@ unchanged and green.
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
-| gocognit | `gocognit -over 15` on the four functions | none listed | |
-| Unit tests | `go test ./api/... ./internal/... -race` | pass, tests unmodified | |
+| gocognit | `gocognit -over 15` on the four functions | none listed | none listed (4 functions) |
+| Unit tests | `go test ./api/... ./internal/... -race` | pass, tests unmodified | pass -race, tests unmodified |
