@@ -30,7 +30,7 @@ unchanged and green.
 - implementation-review (opus): approve-with-changes, no behaviour change found; two plan-table findings fixed.
 
 - Phase 1 also adds `internal/controller/kustomization_reconcile_test.go`.
-- code-review-backend / lang:go round 1: approve-with-changes. Fixed: characterization tests for `KustomizationReconciler.Reconcile` (`kustomization_reconcile_test.go`, pass on origin/main's version and on this branch), `newCheckEnv` precondition documented. Round 2 fixed: no bool flag in the test helper, helpers read annotations from ks, `f` renamed `flags`, deletion test, patches in the config-changed test. Declined: renaming `ctx` and `mgr` (Go convention, used across the repo); moving `os.Exit` out of `optionalSecretRef`/`registerControllers` (the exits were inline in `main` and the plan forbids behaviour change); noted for a follow-up with the requeue-plus-error returns.
+- code-review-backend / lang:go round 1: approve-with-changes. Fixed: characterization tests for `KustomizationReconciler.Reconcile` (`kustomization_reconcile_test.go`, pass on origin/main's version and on this branch), `newCheckEnv` precondition documented. Round 2 fixed: no bool flag in the test helper, helpers read annotations from ks, `f` renamed `flags`, deletion test, patches in the config-changed test. Round 3 renamed `ctx` to `requestContext` and `mgr` to `manager` in the new helper declarations (`Reconcile` keeps the `ctx` of its interface), and the test helper now fails on a deleted object. Declined: moving `os.Exit` out of `optionalSecretRef`/`registerControllers` (the exits were inline in `main` and the plan forbids behaviour change); noted for a follow-up with the requeue-plus-error returns.
 
 ## Verification
 

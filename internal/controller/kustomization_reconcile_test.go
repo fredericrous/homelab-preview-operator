@@ -8,10 +8,10 @@ import (
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/fluxcd/pkg/apis/kustomize"
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -32,10 +32,20 @@ func runKustomizationReconcile(t *testing.T, ks *kustomizev1.Kustomization) (*ku
 	key := types.NamespacedName{Namespace: ks.Namespace, Name: ks.Name}
 	res, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
 	var got kustomizev1.Kustomization
-	if gerr := client.IgnoreNotFound(fakeClient.Get(context.Background(), key, &got)); gerr != nil {
-		t.Fatalf("reading back the Kustomization: %v", gerr)
+	if gerr := fakeClient.Get(context.Background(), key, &got); gerr != nil {
+		if !apierrors.IsNotFound(gerr) {
+			t.Fatalf("reading back the Kustomization: %v", gerr)
+		}
+		return nil, res, err // gone: only teardown may remove it
 	}
 	return &got, res, err
+}
+
+func requireFound(t *testing.T, got *kustomizev1.Kustomization) {
+	t.Helper()
+	if got == nil {
+		t.Fatal("the Kustomization was deleted")
+	}
 }
 
 func reconcileTestKS(annotations map[string]string) *kustomizev1.Kustomization {
@@ -54,6 +64,7 @@ func reconcileTestHash() string { return hashPreviewConfigSpec(&v1.PreviewConfig
 
 func TestKustomizationReconcileAddsFinalizerAndRequeues(t *testing.T) {
 	got, res, err := runKustomizationReconcile(t, reconcileTestKS(nil))
+	requireFound(t, got)
 	if err != nil || !res.Requeue {
 		t.Fatalf("want Requeue without error, got %+v, %v", res, err)
 	}
@@ -66,6 +77,7 @@ func TestKustomizationReconcileIgnoresNonPreview(t *testing.T) {
 	ks := reconcileTestKS(nil)
 	ks.Labels = nil
 	got, res, err := runKustomizationReconcile(t, ks)
+	requireFound(t, got)
 	if err != nil || res != (ctrl.Result{}) {
 		t.Fatalf("want empty result, got %+v, %v", res, err)
 	}
@@ -84,6 +96,7 @@ func TestKustomizationReconcilePreviewConfigChangedResuspends(t *testing.T) {
 	ks.Spec.Patches = []kustomize.Patch{{Patch: "- op: add"}}
 	controllerutil.AddFinalizer(ks, PreviewFinalizer)
 	got, res, err := runKustomizationReconcile(t, ks)
+	requireFound(t, got)
 	if err != nil || res.RequeueAfter != 5*time.Second {
 		t.Fatalf("want 5s requeue, got %+v, %v", res, err)
 	}
@@ -111,6 +124,7 @@ func TestKustomizationReconcileClearedPatchesResuspends(t *testing.T) {
 	})
 	controllerutil.AddFinalizer(ks, PreviewFinalizer)
 	got, res, err := runKustomizationReconcile(t, ks)
+	requireFound(t, got)
 	if err != nil || res.RequeueAfter != 5*time.Second {
 		t.Fatalf("want 5s requeue, got %+v, %v", res, err)
 	}
@@ -132,6 +146,7 @@ func TestKustomizationReconcileSettledIsQuiet(t *testing.T) {
 	ks.Spec.Patches = []kustomize.Patch{{Patch: "- op: add"}}
 	controllerutil.AddFinalizer(ks, PreviewFinalizer)
 	got, res, err := runKustomizationReconcile(t, ks)
+	requireFound(t, got)
 	if err != nil || res != (ctrl.Result{}) {
 		t.Fatalf("want empty result, got %+v, %v", res, err)
 	}
@@ -149,7 +164,7 @@ func TestKustomizationReconcileDeletionDropsFinalizer(t *testing.T) {
 	if err != nil || res != (ctrl.Result{}) {
 		t.Fatalf("want empty result, got %+v, %v", res, err)
 	}
-	if controllerutil.ContainsFinalizer(got, PreviewFinalizer) {
+	if got != nil && controllerutil.ContainsFinalizer(got, PreviewFinalizer) {
 		t.Error("finalizer kept after teardown")
 	}
 }
