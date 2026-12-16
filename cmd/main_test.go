@@ -44,3 +44,17 @@ func TestParseNamespacedName(t *testing.T) {
 		})
 	}
 }
+
+func TestOptionalSecretRef(t *testing.T) {
+	if ref, err := optionalSecretRef("--f", ""); err != nil || ref.Name != "" {
+		t.Fatalf("empty value: got %v, %v; want zero reference, nil", ref, err)
+	}
+	ref, err := optionalSecretRef("--f", "ns/name")
+	if err != nil || ref.Namespace != "ns" || ref.Name != "name" {
+		t.Fatalf("valid value: got %v, %v", ref, err)
+	}
+	if _, err := optionalSecretRef("--f", "bad"); err == nil ||
+		!strings.Contains(err.Error(), "--f") || !strings.Contains(err.Error(), `"bad"`) {
+		t.Fatalf("malformed value: got %v, want an error naming the flag and value", err)
+	}
+}
