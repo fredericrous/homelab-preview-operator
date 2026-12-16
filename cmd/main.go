@@ -14,6 +14,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -43,48 +44,67 @@ func init() {
 	utilruntime.Must(previewv1.AddToScheme(scheme))
 }
 
-func main() {
-	var metricsAddr string
-	var enableLeaderElection bool
-	var probeAddr string
-	var previewDomain string
-	var gitRepo string
-	var gitProvider string
-	var gitAPIBaseURL string
-	var probeImage string
-	var cveEnrichmentURL string
-	var githubAppSecret string
-	var forgeTokenSecret string
-	var githubAPIBaseURL string
-	var checkRunRepoPrefix string
+// optionalSecretRef parses a namespace/name flag value; an empty value is the
+// zero reference. A malformed value prints one stderr line and exits 1.
+func optionalSecretRef(flagName, value string) types.NamespacedName {
+	if value == "" {
+		return types.NamespacedName{}
+	}
+	ref, err := parseNamespacedName(flagName, value)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return ref
+}
 
-	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
-	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
+// operatorFlags holds the command-line configuration.
+type operatorFlags struct {
+	metricsAddr          string
+	enableLeaderElection bool
+	probeAddr            string
+	previewDomain        string
+	gitRepo              string
+	gitProvider          string
+	gitAPIBaseURL        string
+	probeImage           string
+	cveEnrichmentURL     string
+	githubAppSecret      string
+	forgeTokenSecret     string
+	githubAPIBaseURL     string
+	checkRunRepoPrefix   string
+}
+
+// parseFlags registers and parses the operator's flags.
+func parseFlags() (*operatorFlags, zap.Options) {
+	flags := &operatorFlags{}
+	flag.StringVar(&flags.metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
+	flag.StringVar(&flags.probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.BoolVar(&flags.enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
-	flag.StringVar(&previewDomain, "preview-domain", "daddyshome.fr", "The domain for preview URLs.")
-	flag.StringVar(&gitRepo, "github-repo", "fredericrous/homelab", "The repository (owner/repo) for posting PR comments.")
-	flag.StringVar(&gitProvider, "git-provider", controller.ProviderGitHub,
+	flag.StringVar(&flags.previewDomain, "preview-domain", "daddyshome.fr", "The domain for preview URLs.")
+	flag.StringVar(&flags.gitRepo, "github-repo", "fredericrous/homelab", "The repository (owner/repo) for posting PR comments.")
+	flag.StringVar(&flags.gitProvider, "git-provider", controller.ProviderGitHub,
 		"The forge API flavour to post PR comments with: github or gitea (Forgejo speaks the Gitea API).")
-	flag.StringVar(&gitAPIBaseURL, "git-api-base-url", "",
+	flag.StringVar(&flags.gitAPIBaseURL, "git-api-base-url", "",
 		"The forge API base URL. Defaults to https://api.github.com for github, "+
 			"and for gitea to the host of the Flux GitRepository the preview syncs from.")
-	flag.StringVar(&probeImage, "probe-image", "curlimages/curl:8.11.1",
+	flag.StringVar(&flags.probeImage, "probe-image", "curlimages/curl:8.11.1",
 		"The image the PreviewCheck http probe Job runs. It only needs curl and a POSIX shell.")
-	flag.StringVar(&cveEnrichmentURL, "cve-enrichment-url", "",
+	flag.StringVar(&flags.cveEnrichmentURL, "cve-enrichment-url", "",
 		"KEV/EPSS enrichment endpoint (cluster-vision POST /api/cve/enrichment). "+
 			"Empty makes the PreviewCheck trivy check fail closed rather than read an unenriched scan as clean.")
-	flag.StringVar(&githubAppSecret, "github-app-secret", "",
+	flag.StringVar(&flags.githubAppSecret, "github-app-secret", "",
 		"namespace/name of the Secret holding the GitHub App credentials (githubAppID, "+
 			"githubAppInstallationID, githubAppPrivateKey) used to publish MigrationCheck verdicts as check runs. "+
 			"Empty disables reporting. The Secret is chosen here, never by a CR.")
-	flag.StringVar(&forgeTokenSecret, "forge-token-secret", "",
+	flag.StringVar(&flags.forgeTokenSecret, "forge-token-secret", "",
 		"namespace/name of the Secret holding the forge token for the PR comment (keys password, then token); "+
 			"a reference, never the token; chosen here, never by a CR; empty disables PR comments")
-	flag.StringVar(&githubAPIBaseURL, "github-api-base-url", githubapp.DefaultBaseURL,
+	flag.StringVar(&flags.githubAPIBaseURL, "github-api-base-url", githubapp.DefaultBaseURL,
 		"GitHub API base URL for check runs.")
-	flag.StringVar(&checkRunRepoPrefix, "check-run-repo-prefix", "",
+	flag.StringVar(&flags.checkRunRepoPrefix, "check-run-repo-prefix", "",
 		"Only MigrationChecks whose spec.report.repo starts with this prefix (e.g. \"owner/\") may publish check runs. "+
 			"Empty allows any repository the App is installed on.")
 
@@ -94,23 +114,14 @@ func main() {
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
-	var githubAppSecretRef, forgeTokenSecretRef types.NamespacedName
-	if githubAppSecret != "" {
-		ref, err := parseNamespacedName("--github-app-secret", githubAppSecret)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		githubAppSecretRef = ref
-	}
-	if forgeTokenSecret != "" {
-		ref, err := parseNamespacedName("--forge-token-secret", forgeTokenSecret)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		forgeTokenSecretRef = ref
-	}
+	return flags, opts
+}
+
+func main() {
+	flags, opts := parseFlags()
+
+	githubAppSecretRef := optionalSecretRef("--github-app-secret", flags.githubAppSecret)
+	forgeTokenSecretRef := optionalSecretRef("--forge-token-secret", flags.forgeTokenSecret)
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
@@ -118,13 +129,13 @@ func main() {
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
-		LeaderElection:         enableLeaderElection,
+		LeaderElection:         flags.enableLeaderElection,
 		LeaderElectionID:       "preview-operator.homelab.io",
-		HealthProbeBindAddress: probeAddr,
+		HealthProbeBindAddress: flags.probeAddr,
 		// Previously the flag was parsed and then ignored, so the metrics
 		// endpoint always bound controller-runtime's default. Nothing scraped
 		// it, so nothing noticed.
-		Metrics: metricsserver.Options{BindAddress: metricsAddr},
+		Metrics: metricsserver.Options{BindAddress: flags.metricsAddr},
 		Cache: cache.Options{
 			// Strip managedFields from everything the cache holds. On a cluster
 			// with hundreds of Flux-managed objects they are a large fraction of
@@ -147,17 +158,39 @@ func main() {
 		os.Exit(1)
 	}
 
+	registerControllers(mgr, restConfig, flags, githubAppSecretRef, forgeTokenSecretRef)
+
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up health check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up ready check")
+		os.Exit(1)
+	}
+
+	setupLog.Info("starting manager")
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		setupLog.Error(err, "problem running manager")
+		os.Exit(1)
+	}
+}
+
+// registerControllers wires the three reconcilers into the manager. Any
+// failure is fatal.
+func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *operatorFlags, githubAppSecretRef, forgeTokenSecretRef types.NamespacedName) {
+	var err error
 	if err = (&controller.KustomizationReconciler{
-		Client:        mgr.GetClient(),
+		Client:        manager.GetClient(),
 		Log:           ctrl.Log.WithName("controllers").WithName("Kustomization"),
-		Scheme:        mgr.GetScheme(),
-		PreviewDomain: previewDomain,
-		GitRepo:       gitRepo,
-		GitProvider:   gitProvider,
-		GitAPIBaseURL: gitAPIBaseURL,
+		Scheme:        manager.GetScheme(),
+		PreviewDomain: flags.previewDomain,
+		GitRepo:       flags.gitRepo,
+		GitProvider:   flags.gitProvider,
+		GitAPIBaseURL: flags.gitAPIBaseURL,
 
 		ForgeTokenSecret: forgeTokenSecretRef,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(manager); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Kustomization")
 		os.Exit(1)
 	}
@@ -176,24 +209,24 @@ func main() {
 	var reporter controller.CheckRunReporter
 	if githubAppSecretRef.Name != "" {
 		reporter = &controller.GitHubAppReporter{
-			Reader:     mgr.GetClient(),
+			Reader:     manager.GetClient(),
 			SecretRef:  githubAppSecretRef,
-			API:        githubapp.NewClient(githubAPIBaseURL, nil, nil),
-			RepoPrefix: checkRunRepoPrefix,
+			API:        githubapp.NewClient(flags.githubAPIBaseURL, nil, nil),
+			RepoPrefix: flags.checkRunRepoPrefix,
 		}
 	} else {
 		setupLog.Info("no --github-app-secret configured; MigrationCheck verdicts will not be reported as check runs")
 	}
 
 	if err = (&controller.MigrationCheckReconciler{
-		Client:     mgr.GetClient(),
+		Client:     manager.GetClient(),
 		Log:        ctrl.Log.WithName("controllers").WithName("MigrationCheck"),
-		Scheme:     mgr.GetScheme(),
+		Scheme:     manager.GetScheme(),
 		Clock:      clock.RealClock{},
 		Logs:       controller.NewPodLogTailer(clientset),
-		ProbeImage: probeImage,
+		ProbeImage: flags.probeImage,
 		Reporter:   reporter,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(manager); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "MigrationCheck")
 		os.Exit(1)
 	}
@@ -201,38 +234,23 @@ func main() {
 	// A nil enricher is meaningful, not an error: the trivy check fails closed
 	// rather than treating an unenriched scan as clean.
 	var enricher enrichment.CVEEnricher
-	if c := enrichment.New(cveEnrichmentURL); c != nil {
+	if c := enrichment.New(flags.cveEnrichmentURL); c != nil {
 		enricher = c
 	} else {
 		setupLog.Info("no --cve-enrichment-url configured; PreviewCheck trivy checks will be inconclusive")
 	}
 
 	if err = (&controller.PreviewCheckReconciler{
-		Client:        mgr.GetClient(),
+		Client:        manager.GetClient(),
 		Log:           ctrl.Log.WithName("controllers").WithName("PreviewCheck"),
 		Logs:          controller.NewPodLogTailer(clientset),
 		Clock:         clock.RealClock{},
-		Recorder:      mgr.GetEventRecorderFor("previewcheck"),
-		PreviewDomain: previewDomain,
-		ProbeImage:    probeImage,
+		Recorder:      manager.GetEventRecorderFor("previewcheck"),
+		PreviewDomain: flags.previewDomain,
+		ProbeImage:    flags.probeImage,
 		Enricher:      enricher,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(manager); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PreviewCheck")
-		os.Exit(1)
-	}
-
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up health check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up ready check")
-		os.Exit(1)
-	}
-
-	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
-		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
 }

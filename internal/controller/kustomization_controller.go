@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -91,10 +90,7 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// Fetch the Kustomization
 	var ks kustomizev1.Kustomization
 	if err := r.Get(ctx, req.NamespacedName, &ks); err != nil {
-		if errors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	// Check if this is a preview environment
@@ -114,23 +110,9 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	handler := NewPreviewHandler(r.Client, log, r.PreviewDomain)
-	prNumber := strings.TrimPrefix(ks.Namespace, "preview-pr-")
 
-	// Teardown: on deletion, clean up the cluster-scoped VSCs (Retain) and the
-	// prod-namespace VolumeSnapshots the clone created — namespace deletion can't
-	// GC them, so without this they leak orphaned Ceph snapshots.
 	if !ks.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&ks, PreviewFinalizer) {
-			if err := handler.TeardownSnapshots(ctx, appName, prNumber); err != nil {
-				log.Error(err, "snapshot teardown failed; will retry")
-				return ctrl.Result{RequeueAfter: 15 * time.Second}, err
-			}
-			controllerutil.RemoveFinalizer(&ks, PreviewFinalizer)
-			if err := r.Update(ctx, &ks); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
+		return r.reconcileDeletion(ctx, &ks, handler, appName, log)
 	}
 
 	// Ensure the cleanup finalizer is present before we create any snapshots.
@@ -143,13 +125,7 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// State 1: Kustomization is suspended → prepare patches and unsuspend
 	if ks.Spec.Suspend {
-		log.Info("Kustomization is suspended, preparing patches", "app", appName)
-		if err := handler.PrepareKustomization(ctx, &ks, appName); err != nil {
-			log.Error(err, "Failed to prepare Kustomization patches")
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, err
-		}
-		log.Info("Patches applied and Kustomization unsuspended", "app", appName)
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		return r.prepareSuspended(ctx, &ks, handler, appName, log)
 	}
 
 	annotations := ks.GetAnnotations()
@@ -159,93 +135,7 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// New flow: 3-state progression after patches are applied
 	if annotations[PatchesAppliedAnnotation] == "true" {
-		// Re-render if the PreviewConfig changed since we last prepared (e.g. an
-		// added removeContainers / extraEnv). Reset only the patch + credential
-		// state; keep infra-created so we DON'T re-clone, then re-prepare.
-		if hash, err := handler.PreviewConfigHash(ctx, ks.Namespace, appName); err == nil && hash != "" && annotations[ConfigHashAnnotation] != hash {
-			log.Info("PreviewConfig changed, re-rendering patches", "app", appName)
-			delete(annotations, PatchesAppliedAnnotation)
-			delete(annotations, CredentialsPatchedAnnotation)
-			ks.SetAnnotations(annotations)
-			ks.Spec.Suspend = true
-			if err := r.Update(ctx, &ks); err != nil {
-				return ctrl.Result{RequeueAfter: 10 * time.Second}, err
-			}
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-
-		// State 2: Create infrastructure (CNPG, Redis, S3, etc.)
-		if annotations[InfraCreatedAnnotation] != "true" {
-			log.Info("Creating preview infrastructure", "app", appName)
-			if err := handler.CreateInfrastructure(ctx, &ks, appName); err != nil {
-				log.Error(err, "Failed to create preview infrastructure")
-				return ctrl.Result{RequeueAfter: 60 * time.Second}, err
-			}
-			annotations[InfraCreatedAnnotation] = "true"
-			ks.SetAnnotations(annotations)
-			if err := r.Update(ctx, &ks); err != nil {
-				return ctrl.Result{RequeueAfter: 10 * time.Second}, err
-			}
-			log.Info("Preview infrastructure created", "app", appName)
-			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-		}
-
-		// State 3: Update patches with DB credentials once CNPG is ready
-		if annotations[CredentialsPatchedAnnotation] != "true" {
-			if err := handler.UpdateDBCredentialPatches(ctx, &ks, appName); err != nil {
-				log.Info("Waiting for DB credentials to become available", "error", err)
-				return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
-			}
-			log.Info("Preview environment fully ready", "app", appName)
-			return ctrl.Result{}, nil
-		}
-
-		// Post a PR comment with the preview URL (once, non-blocking). A failed
-		// post is retried after a minute: the comment is found by its marker
-		// and updated, so a retry never duplicates it.
-		commentFailed := false
-		if r.shouldPostComment(annotations) {
-			prNumber := strings.TrimPrefix(ks.Namespace, "preview-pr-")
-			previewURL := fmt.Sprintf("https://pr-%s-%s.%s", prNumber, appName, r.PreviewDomain)
-			if err := r.postPreviewComment(ctx, &ks, prNumber, appName, previewURL, log); err != nil {
-				log.Error(err, "Failed to post PR comment", "pr", prNumber)
-				commentFailed = true
-			} else {
-				annotations[PRCommentedAnnotation] = "true"
-				ks.SetAnnotations(annotations)
-				if err := r.Update(ctx, &ks); err != nil {
-					log.Error(err, "Failed to save PR comment annotation")
-				}
-			}
-		}
-
-		// All states complete — verify patches are still present (ResourceSet may overwrite)
-		if len(ks.Spec.Patches) == 0 {
-			log.Info("Patches were cleared (likely by ResourceSet), re-applying", "app", appName)
-			delete(annotations, CredentialsPatchedAnnotation)
-			delete(annotations, PatchesAppliedAnnotation)
-			ks.SetAnnotations(annotations)
-			ks.Spec.Suspend = true
-			if err := r.Update(ctx, &ks); err != nil {
-				return ctrl.Result{RequeueAfter: 10 * time.Second}, err
-			}
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-
-		// Ensure HelmRelease has correct preview values (kustomize merge may not
-		// deep-merge spec.values due to x-kubernetes-preserve-unknown-fields)
-		patched, err := handler.ensureHelmReleaseValues(ctx, ks.Namespace, appName)
-		if err != nil {
-			log.Info("Failed to ensure HelmRelease values", "error", err)
-		}
-		if patched {
-			log.Info("Re-applied HelmRelease preview values", "app", appName)
-			return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
-		}
-		if commentFailed {
-			return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
-		}
-		return ctrl.Result{}, nil
+		return r.reconcilePatched(ctx, &ks, handler, appName, log)
 	}
 
 	// Backward compatibility: not suspended, no patches-applied annotation → old flow
@@ -257,6 +147,141 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	log.Info("Successfully processed preview environment", "app", appName)
 	return ctrl.Result{}, nil
+}
+
+// reconcileDeletion cleans up the cluster-scoped VSCs (Retain) and the
+// prod-namespace VolumeSnapshots the clone created — namespace deletion can't
+// GC them, so without this they leak orphaned Ceph snapshots.
+func (r *KustomizationReconciler) reconcileDeletion(requestContext context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, log logr.Logger) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(ks, PreviewFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	prNumber := strings.TrimPrefix(ks.Namespace, "preview-pr-")
+	if err := handler.TeardownSnapshots(requestContext, appName, prNumber); err != nil {
+		log.Error(err, "snapshot teardown failed; will retry")
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, err
+	}
+	controllerutil.RemoveFinalizer(ks, PreviewFinalizer)
+	if err := r.Update(requestContext, ks); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
+// prepareSuspended applies the patches to a suspended Kustomization and
+// unsuspends it.
+func (r *KustomizationReconciler) prepareSuspended(requestContext context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, log logr.Logger) (ctrl.Result, error) {
+	log.Info("Kustomization is suspended, preparing patches", "app", appName)
+	if err := handler.PrepareKustomization(requestContext, ks, appName); err != nil {
+		log.Error(err, "Failed to prepare Kustomization patches")
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
+	}
+	log.Info("Patches applied and Kustomization unsuspended", "app", appName)
+	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+}
+
+// resuspend drops the patch + credential state and suspends the Kustomization
+// so the next pass re-prepares it. infra-created is kept so nothing re-clones.
+func (r *KustomizationReconciler) resuspend(requestContext context.Context, ks *kustomizev1.Kustomization) (ctrl.Result, error) {
+	annotations := ks.GetAnnotations()
+	delete(annotations, PatchesAppliedAnnotation)
+	delete(annotations, CredentialsPatchedAnnotation)
+	ks.SetAnnotations(annotations)
+	ks.Spec.Suspend = true
+	if err := r.Update(requestContext, ks); err != nil {
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, err
+	}
+	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+}
+
+// reconcilePatched runs the states that follow a successful patch pass.
+func (r *KustomizationReconciler) reconcilePatched(requestContext context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, log logr.Logger) (ctrl.Result, error) {
+	annotations := ks.GetAnnotations()
+
+	// Re-render if the PreviewConfig changed since we last prepared (e.g. an
+	// added removeContainers / extraEnv).
+	if hash, err := handler.PreviewConfigHash(requestContext, ks.Namespace, appName); err == nil && hash != "" && annotations[ConfigHashAnnotation] != hash {
+		log.Info("PreviewConfig changed, re-rendering patches", "app", appName)
+		return r.resuspend(requestContext, ks)
+	}
+
+	// State 2: Create infrastructure (CNPG, Redis, S3, etc.)
+	if annotations[InfraCreatedAnnotation] != "true" {
+		return r.createInfrastructure(requestContext, ks, handler, appName, log)
+	}
+
+	// State 3: Update patches with DB credentials once CNPG is ready
+	if annotations[CredentialsPatchedAnnotation] != "true" {
+		if err := handler.UpdateDBCredentialPatches(requestContext, ks, appName); err != nil {
+			log.Info("Waiting for DB credentials to become available", "error", err)
+			return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+		}
+		log.Info("Preview environment fully ready", "app", appName)
+		return ctrl.Result{}, nil
+	}
+
+	commentFailed := r.postCommentOnce(requestContext, ks, appName, log)
+
+	// All states complete — verify patches are still present (ResourceSet may overwrite)
+	if len(ks.Spec.Patches) == 0 {
+		log.Info("Patches were cleared (likely by ResourceSet), re-applying", "app", appName)
+		return r.resuspend(requestContext, ks)
+	}
+
+	// Ensure HelmRelease has correct preview values (kustomize merge may not
+	// deep-merge spec.values due to x-kubernetes-preserve-unknown-fields)
+	patched, err := handler.ensureHelmReleaseValues(requestContext, ks.Namespace, appName)
+	if err != nil {
+		log.Info("Failed to ensure HelmRelease values", "error", err)
+	}
+	if patched {
+		log.Info("Re-applied HelmRelease preview values", "app", appName)
+		return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
+	}
+	if commentFailed {
+		return ctrl.Result{RequeueAfter: 60 * time.Second}, nil
+	}
+	return ctrl.Result{}, nil
+}
+
+// createInfrastructure creates the preview infrastructure and records it.
+func (r *KustomizationReconciler) createInfrastructure(requestContext context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, log logr.Logger) (ctrl.Result, error) {
+	annotations := ks.GetAnnotations()
+	log.Info("Creating preview infrastructure", "app", appName)
+	if err := handler.CreateInfrastructure(requestContext, ks, appName); err != nil {
+		log.Error(err, "Failed to create preview infrastructure")
+		return ctrl.Result{RequeueAfter: 60 * time.Second}, err
+	}
+	annotations[InfraCreatedAnnotation] = "true"
+	ks.SetAnnotations(annotations)
+	if err := r.Update(requestContext, ks); err != nil {
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, err
+	}
+	log.Info("Preview infrastructure created", "app", appName)
+	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+}
+
+// postCommentOnce posts the PR comment with the preview URL (once,
+// non-blocking). A failed post is reported as true so the caller retries
+// after a minute: the comment is found by its marker and updated, so a retry
+// never duplicates it.
+func (r *KustomizationReconciler) postCommentOnce(requestContext context.Context, ks *kustomizev1.Kustomization, appName string, log logr.Logger) (failed bool) {
+	annotations := ks.GetAnnotations()
+	if !r.shouldPostComment(annotations) {
+		return false
+	}
+	prNumber := strings.TrimPrefix(ks.Namespace, "preview-pr-")
+	previewURL := fmt.Sprintf("https://pr-%s-%s.%s", prNumber, appName, r.PreviewDomain)
+	if err := r.postPreviewComment(requestContext, ks, prNumber, appName, previewURL, log); err != nil {
+		log.Error(err, "Failed to post PR comment", "pr", prNumber)
+		return true
+	}
+	annotations[PRCommentedAnnotation] = "true"
+	ks.SetAnnotations(annotations)
+	if err := r.Update(requestContext, ks); err != nil {
+		log.Error(err, "Failed to save PR comment annotation")
+	}
+	return false
 }
 
 // shouldPostComment reports whether the preview-URL comment is still owed:
