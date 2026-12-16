@@ -229,7 +229,8 @@ func (r *PreviewCheckReconciler) guardLifecycle(ctx context.Context, log logr.Lo
 	return ctrl.Result{}, false, nil
 }
 
-// newCheckEnv builds the context one reconcile pass runs against.
+// newCheckEnv builds the context one reconcile pass runs against. It is called
+// only after guardLifecycle, which guarantees pc.Status.StartedAt is set.
 func newCheckEnv(pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, now time.Time) *checkEnv {
 	deadline := pc.Status.StartedAt.Add(time.Duration(spec.TimeoutSeconds) * time.Second)
 	return &checkEnv{

@@ -29,9 +29,12 @@ unchanged and green.
 
 - implementation-review (opus): approve-with-changes, no behaviour change found; two plan-table findings fixed.
 
+- code-review-backend / lang:go round 1: approve-with-changes. Fixed: characterization tests for `KustomizationReconciler.Reconcile` (`kustomization_reconcile_test.go`, pass on origin/main's version and on this branch), `newCheckEnv` precondition documented. Declined: moving `os.Exit` out of `optionalSecretRef`/`registerControllers` (the exits were inline in `main` and the plan forbids behaviour change); noted for a follow-up with the requeue-plus-error returns.
+
 ## Verification
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
+| Reconcile characterization | `go test ./internal/controller -run TestKustomizationReconcile -race` | same result on origin/main and branch | ok on both |
 | gocognit | `gocognit -over 15` on the four functions | none listed | empty for Kustomization, PreviewCheck and MigrationCheck Reconcile and main |
 | Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | ok, tests unmodified (internal/controller 308 s) |
