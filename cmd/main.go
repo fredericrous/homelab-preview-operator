@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -45,17 +46,12 @@ func init() {
 }
 
 // optionalSecretRef parses a namespace/name flag value; an empty value is the
-// zero reference. A malformed value prints one stderr line and exits 1.
-func optionalSecretRef(flagName, value string) types.NamespacedName {
+// zero reference. A malformed value is an error.
+func optionalSecretRef(flagName, value string) (types.NamespacedName, error) {
 	if value == "" {
-		return types.NamespacedName{}
+		return types.NamespacedName{}, nil
 	}
-	ref, err := parseNamespacedName(flagName, value)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	return ref
+	return parseNamespacedName(flagName, value)
 }
 
 // operatorFlags holds the command-line configuration.
@@ -118,10 +114,44 @@ func parseFlags() (*operatorFlags, zap.Options) {
 }
 
 func main() {
+	if err := run(); err != nil {
+		var se *setupError
+		if errors.As(err, &se) {
+			setupLog.Error(se.err, se.msg, se.kv...)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(1)
+	}
+}
+
+// setupError is a failure main reports through the setup logger.
+type setupError struct {
+	msg string
+	err error
+	kv  []any
+}
+
+func (e *setupError) Error() string { return e.msg + ": " + e.err.Error() }
+func (e *setupError) Unwrap() error { return e.err }
+
+func setupFail(err error, msg string, kv ...any) error {
+	return &setupError{msg: msg, err: err, kv: kv}
+}
+
+// run builds and starts the manager. It returns the first failure; main is the
+// only place that exits.
+func run() error {
 	flags, opts := parseFlags()
 
-	githubAppSecretRef := optionalSecretRef("--github-app-secret", flags.githubAppSecret)
-	forgeTokenSecretRef := optionalSecretRef("--forge-token-secret", flags.forgeTokenSecret)
+	githubAppSecretRef, err := optionalSecretRef("--github-app-secret", flags.githubAppSecret)
+	if err != nil {
+		return err
+	}
+	forgeTokenSecretRef, err := optionalSecretRef("--forge-token-secret", flags.forgeTokenSecret)
+	if err != nil {
+		return err
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
@@ -154,31 +184,30 @@ func main() {
 		},
 	})
 	if err != nil {
-		setupLog.Error(err, "unable to start manager")
-		os.Exit(1)
+		return setupFail(err, "unable to start manager")
 	}
 
-	registerControllers(mgr, restConfig, flags, githubAppSecretRef, forgeTokenSecretRef)
+	if err := registerControllers(mgr, restConfig, flags, githubAppSecretRef, forgeTokenSecretRef); err != nil {
+		return err
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up health check")
-		os.Exit(1)
+		return setupFail(err, "unable to set up health check")
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up ready check")
-		os.Exit(1)
+		return setupFail(err, "unable to set up ready check")
 	}
 
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
-		setupLog.Error(err, "problem running manager")
-		os.Exit(1)
+		return setupFail(err, "problem running manager")
 	}
+	return nil
 }
 
-// registerControllers wires the three reconcilers into the manager. Any
-// failure is fatal.
-func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *operatorFlags, githubAppSecretRef, forgeTokenSecretRef types.NamespacedName) {
+// registerControllers wires the three reconcilers into the manager and returns
+// the first failure.
+func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *operatorFlags, githubAppSecretRef, forgeTokenSecretRef types.NamespacedName) error {
 	var err error
 	if err = (&controller.KustomizationReconciler{
 		Client:        manager.GetClient(),
@@ -191,14 +220,12 @@ func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *o
 
 		ForgeTokenSecret: forgeTokenSecretRef,
 	}).SetupWithManager(manager); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Kustomization")
-		os.Exit(1)
+		return setupFail(err, "unable to create controller", "controller", "Kustomization")
 	}
 
 	clientset, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
-		setupLog.Error(err, "unable to build a clientset for reading check job logs")
-		os.Exit(1)
+		return setupFail(err, "unable to build a clientset for reading check job logs")
 	}
 
 	if forgeTokenSecretRef.Name == "" {
@@ -227,8 +254,7 @@ func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *o
 		ProbeImage: flags.probeImage,
 		Reporter:   reporter,
 	}).SetupWithManager(manager); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "MigrationCheck")
-		os.Exit(1)
+		return setupFail(err, "unable to create controller", "controller", "MigrationCheck")
 	}
 
 	// A nil enricher is meaningful, not an error: the trivy check fails closed
@@ -250,9 +276,9 @@ func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *o
 		ProbeImage:    flags.probeImage,
 		Enricher:      enricher,
 	}).SetupWithManager(manager); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "PreviewCheck")
-		os.Exit(1)
+		return setupFail(err, "unable to create controller", "controller", "PreviewCheck")
 	}
+	return nil
 }
 
 // parseNamespacedName reads a "namespace/name" flag value. Both parts must be
