@@ -53,7 +53,8 @@ func TestOptionalSecretRef(t *testing.T) {
 	if err != nil || ref.Namespace != "ns" || ref.Name != "name" {
 		t.Fatalf("valid value: got %v, %v", ref, err)
 	}
-	if _, err := optionalSecretRef("--f", "bad"); err == nil {
-		t.Fatal("malformed value: want an error")
+	if _, err := optionalSecretRef("--f", "bad"); err == nil ||
+		!strings.Contains(err.Error(), "--f") || !strings.Contains(err.Error(), `"bad"`) {
+		t.Fatalf("malformed value: got %v, want an error naming the flag and value", err)
 	}
 }

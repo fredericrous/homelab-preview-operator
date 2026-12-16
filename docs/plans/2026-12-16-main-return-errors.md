@@ -22,3 +22,7 @@ unchanged: the same log or stderr line, exit status 1.
 - A test covers `optionalSecretRef` on empty, valid and malformed values.
 
 Verify: `go build ./...`, `go vet ./cmd/...`, `go test ./cmd/...`.
+
+Result: build, vet and `go test ./cmd/...` pass. A run with
+`--forge-token-secret=bad` prints `--forge-token-secret: bad value "bad", want
+namespace/name such as preview-system/forgejo-git-token` and exits 1.
