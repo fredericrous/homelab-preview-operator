@@ -1,0 +1,18 @@
+greengate-provenance-v1
+commit 01a9580fa54ee18803e2c202318989abf1fc8b8e
+tree 6eba2b3be1f930189e54ee8345e7635683ce8927
+canon 93d8527f21ae1d6919b3f7d547f3a4e67927cbab
+patch d4995febd93b8e677aca1a46e210efb2ed684c83
+plan docs/plans/2026-12-16-reconcile-complexity.md 4cd446c52c3b7f6e1c9f6c356e2c456133766f6acb7d2eb0f9d260035dd9dbf5
+review reviewed 72afb7456ceca09b470bdc998fc7fb97f9e3e4ed2b6d0501124dc1164cfd1f8e
+code-review backend reviewed 72afb7456ceca09b470bdc998fc7fb97f9e3e4ed2b6d0501124dc1164cfd1f8e
+code-review lang:go reviewed 72afb7456ceca09b470bdc998fc7fb97f9e3e4ed2b6d0501124dc1164cfd1f8e
+preview not-required
+producer greenbelay 6.31.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAISdx2rcow5QXrhE6gWTVDRid00RinzCBoIYrdnXZj7
+4xcGphEcQKEizax+mxrBgItodU49SJEuUlbc3njrYQDA==
+-----END SSH SIGNATURE-----
