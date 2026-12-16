@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,17 @@ func forgeScheme(t *testing.T) *runtime.Scheme {
 		t.Fatalf("adding kustomizev1 to scheme: %v", err)
 	}
 	return s
+}
+
+// serveUser answers GET .../user with the given login and reports whether the
+// request was that route.
+func serveUser(w http.ResponseWriter, r *http.Request, login string) bool {
+	if !strings.HasSuffix(r.URL.Path, "/user") {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(forgeUser{Login: login})
+	return true
 }
 
 func TestNewCommentClient(t *testing.T) {
@@ -211,6 +223,9 @@ func TestPostPRCommentUsesOnlyNamedSecret(t *testing.T) {
 		authorizations = append(authorizations, r.Header.Get("Authorization"))
 		switch r.Method {
 		case http.MethodGet:
+			if serveUser(w, r, "operator-bot") {
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode([]forgeComment{})
 		case http.MethodPost:
@@ -359,6 +374,9 @@ func TestPostPRCommentCreatesOnForgejo(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
+			if serveUser(w, r, "operator-bot") {
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode([]forgeComment{{ID: 1, Body: "unrelated"}})
 		case http.MethodPost:
@@ -399,8 +417,11 @@ func TestPostPRCommentUpdatesExistingOnForgejo(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
+			if serveUser(w, r, "operator-bot") {
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode([]forgeComment{{ID: 42, Body: commentMarker + "\nstale"}})
+			json.NewEncoder(w).Encode([]forgeComment{{ID: 42, Body: commentMarker + "\nstale", User: forgeUser{Login: "operator-bot"}}})
 		case http.MethodPatch:
 			updatedPath = r.URL.Path
 			json.NewDecoder(r.Body).Decode(&updatedBody)
@@ -444,4 +465,249 @@ func TestPostPRCommentRejectsUnknownProvider(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an unsupported provider")
 	}
+}
+
+type forgeCounters struct {
+	user, post, patch int
+}
+
+// ownershipServer lists comments, resolves /user to login (or a status) and
+// counts the writes.
+func ownershipServer(t *testing.T, comments []forgeComment, userStatus int, userBody string, counts *forgeCounters) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/user"):
+			counts.user++
+			w.WriteHeader(userStatus)
+			w.Write([]byte(userBody))
+		case r.Method == http.MethodGet:
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(comments)
+		case r.Method == http.MethodPost:
+			counts.post++
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"id": 99}`))
+		case r.Method == http.MethodPatch:
+			counts.patch++
+			if !strings.HasSuffix(r.URL.Path, "/comments/42") {
+				t.Errorf("PATCH went to %s, want comment 42", r.URL.Path)
+			}
+			w.Write([]byte(`{"id": 42}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func postWith(t *testing.T, forge ForgeConfig, log logr.Logger) error {
+	t.Helper()
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "forgejo-git-token", Namespace: "preview-system"},
+		Data:       map[string][]byte{"token": []byte("secret-token")},
+	}
+	c := fake.NewClientBuilder().WithScheme(forgeScheme(t)).WithObjects(secret).Build()
+	return PostPRComment(context.Background(), c, testTokenRef, forge, "7", "myapp", "https://x.example", log)
+}
+
+func TestPostPRCommentOwnership(t *testing.T) {
+	own := forgeUser{Login: "Operator-Bot"}
+	foreign := forgeUser{Login: "mallory"}
+	marker := commentMarker + "\nbody"
+	tests := []struct {
+		name          string
+		comments      []forgeComment
+		post, patch   int
+		skippedLogged bool
+	}{
+		{"foreign only", []forgeComment{{ID: 41, Body: marker, User: foreign}}, 1, 0, true},
+		{"own only", []forgeComment{{ID: 42, Body: marker, User: own}}, 0, 1, false},
+		{"foreign first then own", []forgeComment{{ID: 41, Body: marker, User: foreign}, {ID: 42, Body: marker, User: own}}, 0, 1, true},
+	}
+	for _, provider := range []string{ProviderGitea, ProviderGitHub} {
+		for _, tt := range tests {
+			t.Run(provider+"/"+tt.name, func(t *testing.T) {
+				var counts forgeCounters
+				server := ownershipServer(t, tt.comments, http.StatusOK, `{"login":"operator-bot"}`, &counts)
+				sink := &captureSink{}
+				err := postWith(t, ForgeConfig{Provider: provider, APIBaseURL: server.URL, Repo: "o/r"}, logr.New(sink))
+				if err != nil {
+					t.Fatalf("PostPRComment: %v", err)
+				}
+				if counts.post != tt.post || counts.patch != tt.patch {
+					t.Errorf("POST/PATCH = %d/%d, want %d/%d", counts.post, counts.patch, tt.post, tt.patch)
+				}
+				skipLines := sink.matching("Skipping marker comment")
+				if tt.skippedLogged {
+					if len(skipLines) != 1 || !strings.Contains(skipLines[0], "41") || !strings.Contains(skipLines[0], "mallory") || !strings.Contains(skipLines[0], "operator-bot") || !strings.Contains(skipLines[0], "7") {
+						t.Errorf("skip log = %q", skipLines)
+					}
+				} else if len(skipLines) != 0 {
+					t.Errorf("unexpected skip log %q", skipLines)
+				}
+				for _, line := range sink.lines {
+					if strings.Contains(line, "secret-token") {
+						t.Errorf("log leaks token: %s", line)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPostPRCommentFailsClosedWithoutLogin(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		hint   bool
+	}{
+		{"unauthorized", http.StatusUnauthorized, "token secret-token rejected", true},
+		{"forbidden", http.StatusForbidden, "no", true},
+		{"server error", http.StatusInternalServerError, "boom", false},
+		{"empty login", http.StatusOK, `{"login":""}`, false},
+	}
+	for _, provider := range []string{ProviderGitea, ProviderGitHub} {
+		for _, tt := range tests {
+			t.Run(provider+"/"+tt.name, func(t *testing.T) {
+				var counts forgeCounters
+				comments := []forgeComment{{ID: 42, Body: commentMarker, User: forgeUser{Login: "operator-bot"}}}
+				server := ownershipServer(t, comments, tt.status, tt.body, &counts)
+				err := postWith(t, ForgeConfig{Provider: provider, APIBaseURL: server.URL, Repo: "o/r"}, logr.Discard())
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				if counts.post != 0 || counts.patch != 0 {
+					t.Errorf("writes happened: POST %d PATCH %d", counts.post, counts.patch)
+				}
+				if !strings.Contains(err.Error(), "resolving token login (GET /user)") {
+					t.Errorf("error = %v", err)
+				}
+				if strings.Contains(err.Error(), "secret-token") || strings.Contains(err.Error(), "boom") {
+					t.Errorf("error echoes the body: %v", err)
+				}
+				if got := strings.Contains(err.Error(), "read:user"); got != tt.hint {
+					t.Errorf("read:user hint = %v, want %v: %v", got, tt.hint, err)
+				}
+			})
+		}
+	}
+}
+
+func TestFindCommentTokenNotInErrorWhenBodyEchoesAuthorization(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(r.Header.Get("Authorization")))
+	}))
+	defer server.Close()
+
+	_, err := newGiteaClient(server.URL, "tok-abc123").FindComment(context.Background(), "o/r", "7")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), "tok-abc123") {
+		t.Errorf("error leaks the token: %v", err)
+	}
+}
+
+func TestFindCommentResolvesLoginOnce(t *testing.T) {
+	var counts forgeCounters
+	server := ownershipServer(t, nil, http.StatusOK, `{"login":"operator-bot"}`, &counts)
+	for _, c := range []commentClient{newGiteaClient(server.URL, "t"), newGitHubClient(server.URL, "t")} {
+		counts.user = 0
+		for range 2 {
+			if _, err := c.FindComment(context.Background(), "o/r", "7"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if counts.user != 1 {
+			t.Errorf("/user hit %d times, want 1", counts.user)
+		}
+	}
+}
+
+func TestLoginFailureIsNotCached(t *testing.T) {
+	var counts forgeCounters
+	status := http.StatusInternalServerError
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/user") {
+			counts.user++
+			w.WriteHeader(status)
+			w.Write([]byte(`{"login":"operator-bot"}`))
+			return
+		}
+		w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	c := newGiteaClient(server.URL, "t")
+	if _, err := c.FindComment(context.Background(), "o/r", "7"); err == nil {
+		t.Fatal("expected failure")
+	}
+	status = http.StatusOK
+	if _, err := c.FindComment(context.Background(), "o/r", "7"); err != nil {
+		t.Fatalf("retry should succeed: %v", err)
+	}
+	if counts.user != 2 {
+		t.Errorf("/user hit %d times, want 2", counts.user)
+	}
+}
+
+func TestUserRoutePaths(t *testing.T) {
+	var gitea, github string
+	record := func(dst *string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/user") {
+				*dst = r.URL.Path
+			}
+			w.Write([]byte(`{"login":"operator-bot"}`))
+		}))
+	}
+	s1, s2 := record(&gitea), record(&github)
+	defer s1.Close()
+	defer s2.Close()
+	_, _ = newGiteaClient(s1.URL, "t").FindComment(context.Background(), "o/r", "7")
+	_, _ = newGitHubClient(s2.URL, "t").FindComment(context.Background(), "o/r", "7")
+	if gitea != "/api/v1/user" || github != "/user" {
+		t.Errorf("paths = %q, %q", gitea, github)
+	}
+}
+
+func TestCheckStatusTruncatesBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(strings.Repeat("x", 1000)))
+	}))
+	defer server.Close()
+
+	err := newGiteaClient(server.URL, "t").CreateComment(context.Background(), "o/r", "7", "b")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if n := strings.Count(err.Error(), "x"); n != 200 {
+		t.Errorf("echoed %d body bytes, want 200", n)
+	}
+}
+
+// captureSink records Info lines as flat strings.
+type captureSink struct{ lines []string }
+
+func (s *captureSink) Init(logr.RuntimeInfo) {}
+func (s *captureSink) Enabled(int) bool      { return true }
+func (s *captureSink) Error(err error, msg string, kv ...any) {
+	s.lines = append(s.lines, fmt.Sprint("ERR ", msg, err, kv))
+}
+func (s *captureSink) Info(_ int, msg string, kv ...any) {
+	s.lines = append(s.lines, fmt.Sprint(msg, " ", kv))
+}
+func (s *captureSink) WithValues(...any) logr.LogSink { return s }
+func (s *captureSink) WithName(string) logr.LogSink   { return s }
+func (s *captureSink) matching(prefix string) []string {
+	var out []string
+	for _, l := range s.lines {
+		if strings.HasPrefix(l, prefix) {
+			out = append(out, l)
+		}
+	}
+	return out
 }

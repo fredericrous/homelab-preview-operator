@@ -112,7 +112,7 @@ func TestCreateCommentErrorStatus(t *testing.T) {
 func TestFindExistingComment(t *testing.T) {
 	comments := []forgeComment{
 		{ID: 1, Body: "some other comment"},
-		{ID: 2, Body: commentMarker + "\n## Preview Ready"},
+		{ID: 2, Body: commentMarker + "\n## Preview Ready", User: forgeUser{Login: "operator-bot"}},
 		{ID: 3, Body: "another comment"},
 	}
 
@@ -121,6 +121,9 @@ func TestFindExistingComment(t *testing.T) {
 			t.Errorf("expected GET, got %s", r.Method)
 		}
 
+		if serveUser(w, r, "operator-bot") {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(comments)
 	}))
@@ -144,6 +147,9 @@ func TestFindExistingCommentNotFound(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveUser(w, r, "operator-bot") {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(comments)
 	}))

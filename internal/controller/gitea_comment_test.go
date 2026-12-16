@@ -93,13 +93,16 @@ func TestGiteaCreateCommentErrorStatus(t *testing.T) {
 func TestGiteaFindComment(t *testing.T) {
 	comments := []forgeComment{
 		{ID: 11, Body: "a human comment"},
-		{ID: 12, Body: commentMarker + "\n## Preview Environment Ready"},
+		{ID: 12, Body: commentMarker + "\n## Preview Environment Ready", User: forgeUser{Login: "Operator-Bot"}},
 	}
 
 	var receivedPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" {
 			t.Errorf("expected GET, got %s", r.Method)
+		}
+		if serveUser(w, r, "operator-bot") {
+			return
 		}
 		receivedPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
@@ -124,6 +127,9 @@ func TestGiteaFindComment(t *testing.T) {
 
 func TestGiteaFindCommentNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveUser(w, r, "operator-bot") {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode([]forgeComment{{ID: 1, Body: "unrelated"}})
 	}))

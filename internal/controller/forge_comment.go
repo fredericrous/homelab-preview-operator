@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,6 +34,9 @@ const (
 	// forgeRequestTimeout bounds a single call to the forge API so a hung
 	// endpoint cannot stall a reconcile.
 	forgeRequestTimeout = 30 * time.Second
+
+	// maxErrorBodyBytes caps how much of a response body an error echoes.
+	maxErrorBodyBytes = 200
 )
 
 // ForgeConfig identifies the forge hosting the pull request to comment on.
@@ -50,14 +54,20 @@ type ForgeConfig struct {
 // forgeComment represents an issue/PR comment. GitHub and Gitea/Forgejo return
 // the same JSON shape for the fields the operator cares about.
 type forgeComment struct {
-	ID   int    `json:"id"`
-	Body string `json:"body"`
+	ID   int       `json:"id"`
+	Body string    `json:"body"`
+	User forgeUser `json:"user"`
+}
+
+// forgeUser is the author of a comment, or the token's own account.
+type forgeUser struct {
+	Login string `json:"login"`
 }
 
 // commentClient posts the preview-URL comment on a pull request.
 type commentClient interface {
-	// FindComment returns this operator's existing comment on the PR, or nil
-	// when it has not commented yet.
+	// FindComment returns the marker comment authored by the token's own login,
+	// or nil when there is none. It fails when that login cannot be resolved.
 	FindComment(ctx context.Context, repo, prNumber string) (*forgeComment, error)
 	CreateComment(ctx context.Context, repo, prNumber, body string) error
 	UpdateComment(ctx context.Context, repo string, commentID int, body string) error
@@ -92,10 +102,11 @@ func PostPRComment(ctx context.Context, k8sClient client.Client, tokenRef types.
 	}
 
 	body := buildCommentBody(appName, prNumber, previewURL)
+	ctx = logr.NewContext(ctx, log)
 
 	existing, err := forgeClient.FindComment(ctx, forge.Repo, prNumber)
 	if err != nil {
-		return fmt.Errorf("finding existing comment: %w", err)
+		return fmt.Errorf("finding existing comment (token Secret %s): %w", tokenRef, err)
 	}
 
 	if existing != nil {
@@ -194,11 +205,59 @@ type restCommentClient struct {
 	accept   string
 	provider string
 	client   *http.Client
+
+	// ownLogin is the token's account login, resolved lazily by tokenLogin and
+	// set only on success.
+	ownLogin string
 }
 
-// FindComment lists the PR's comments and returns the one carrying the
-// operator's marker.
+// tokenLogin resolves the login the forge token authenticates as, once per
+// client. A failure is never cached.
+func (c *restCommentClient) tokenLogin(ctx context.Context) (string, error) {
+	if c.ownLogin != "" {
+		return c.ownLogin, nil
+	}
+
+	req, err := c.newRequest(ctx, http.MethodGet, c.baseURL+"/user", "")
+	if err != nil {
+		return "", fmt.Errorf("resolving token login (GET /user): %w", err)
+	}
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("resolving token login (GET /user): %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		msg := fmt.Sprintf("resolving token login (GET /user): %s API returned %d", c.provider, resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			msg += "; the token needs the read:user scope"
+		}
+		return "", errors.New(msg)
+	}
+
+	var user forgeUser
+	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
+		return "", fmt.Errorf("resolving token login (GET /user): decoding response: %w", err)
+	}
+	if user.Login == "" {
+		return "", fmt.Errorf("resolving token login (GET /user): %s API returned an empty login", c.provider)
+	}
+
+	c.ownLogin = user.Login
+	return c.ownLogin, nil
+}
+
+// FindComment lists the PR's comments and returns the marker comment authored
+// by the token's own login. Marker comments by other logins are skipped, so a
+// foreign comment is never edited.
 func (c *restCommentClient) FindComment(ctx context.Context, repo, prNumber string) (*forgeComment, error) {
+	ownLogin, err := c.tokenLogin(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	req, err := c.newRequest(ctx, http.MethodGet, c.commentsURL(repo, prNumber), "")
 	if err != nil {
 		return nil, err
@@ -220,9 +279,14 @@ func (c *restCommentClient) FindComment(ctx context.Context, repo, prNumber stri
 	}
 
 	for i := range comments {
-		if strings.Contains(comments[i].Body, commentMarker) {
+		if !strings.Contains(comments[i].Body, commentMarker) {
+			continue
+		}
+		if strings.EqualFold(comments[i].User.Login, ownLogin) {
 			return &comments[i], nil
 		}
+		logr.FromContextOrDiscard(ctx).Info("Skipping marker comment authored by another login",
+			"pr", prNumber, "commentID", comments[i].ID, "author", comments[i].User.Login, "tokenLogin", ownLogin)
 	}
 	return nil, nil
 }
@@ -301,6 +365,6 @@ func (c *restCommentClient) checkStatus(resp *http.Response, want int) error {
 	if resp.StatusCode == want {
 		return nil
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 	return fmt.Errorf("%s API returned %d: %s", c.provider, resp.StatusCode, string(body))
 }
