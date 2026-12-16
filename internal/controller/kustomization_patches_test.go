@@ -366,6 +366,89 @@ func TestBuildAllPatches(t *testing.T) {
 	}
 }
 
+func TestBuildAllPatchesPlainWithEnvMapping(t *testing.T) {
+	config := &v1.PreviewConfig{
+		Spec: v1.PreviewConfigSpec{
+			DeploymentType: v1.DeploymentTypeDeployment,
+			EnvMapping: &v1.EnvMapping{
+				OIDCClientSecret: "OIDC_CLIENT_SECRET",
+			},
+		},
+	}
+
+	patches := buildAllPatches("openwebui", "7", "preview-pr-7", "daddyshome.fr", config, "/oauth/oidc/callback", nil, nil)
+
+	foundDeploymentPatch := false
+	for _, p := range patches {
+		if p.Target == nil || p.Target.Kind != "Deployment" || p.Target.Name != "openwebui" {
+			continue
+		}
+		foundDeploymentPatch = true
+		if !strings.Contains(p.Patch, "OIDC_CLIENT_SECRET") {
+			t.Error("deployment patch missing OIDC_CLIENT_SECRET")
+		}
+		if !strings.Contains(p.Patch, "name: preview-oidc-client-secret-7") {
+			t.Errorf("deployment patch missing the PR's OIDC secret ref:\n%s", p.Patch)
+		}
+		if !strings.Contains(p.Patch, "key: client_secret") {
+			t.Errorf("deployment patch missing key client_secret:\n%s", p.Patch)
+		}
+	}
+	if !foundDeploymentPatch {
+		t.Error("missing deployment env patch")
+	}
+}
+
+func TestWithOIDCSecretRef(t *testing.T) {
+	otherRef := &corev1.EnvVarSource{
+		SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "other"},
+			Key:                  "k",
+		},
+	}
+
+	t.Run("match is rewritten, others kept, input untouched", func(t *testing.T) {
+		input := []EnvPatch{
+			{Name: "DB_HOST", Value: "db"},
+			{Name: "OIDC_CLIENT_SECRET", ValueFrom: otherRef},
+			{Name: "API_KEY", ValueFrom: otherRef},
+		}
+		got := withOIDCSecretRef(input, "OIDC_CLIENT_SECRET", "42")
+
+		ref := got[1].ValueFrom.SecretKeyRef
+		if ref.Name != "preview-oidc-client-secret-42" || ref.Key != "client_secret" {
+			t.Errorf("match not rewritten: got %s/%s", ref.Name, ref.Key)
+		}
+		if got[0].Value != "db" || got[0].ValueFrom != nil {
+			t.Errorf("DB_HOST changed: %+v", got[0])
+		}
+		if got[2].ValueFrom != otherRef {
+			t.Errorf("API_KEY changed: %+v", got[2])
+		}
+		if input[1].ValueFrom != otherRef {
+			t.Errorf("input slice was modified: %+v", input[1])
+		}
+	})
+
+	t.Run("no match returns an equal slice", func(t *testing.T) {
+		got := withOIDCSecretRef([]EnvPatch{{Name: "DB_HOST", Value: "db"}, {Name: "API_KEY", ValueFrom: otherRef}}, "OIDC_CLIENT_SECRET", "42")
+		if len(got) != 2 || got[0].ValueFrom != nil || got[1].ValueFrom != otherRef {
+			t.Errorf("slice changed without a match: %+v", got)
+		}
+	})
+
+	// Records the behaviour kept from the two removed loops; it is not a requirement.
+	t.Run("empty envName matches an unnamed entry only", func(t *testing.T) {
+		got := withOIDCSecretRef([]EnvPatch{{Name: "", Value: "x"}, {Name: "DB_HOST", Value: "db"}}, "", "42")
+		if got[0].ValueFrom == nil || got[0].ValueFrom.SecretKeyRef.Name != "preview-oidc-client-secret-42" {
+			t.Errorf("unnamed entry not rewritten: %+v", got[0])
+		}
+		if got[1].ValueFrom != nil {
+			t.Errorf("DB_HOST changed: %+v", got[1])
+		}
+	})
+}
+
 func TestBuildAllPatchesHelm(t *testing.T) {
 	config := &v1.PreviewConfig{
 		Spec: v1.PreviewConfigSpec{
