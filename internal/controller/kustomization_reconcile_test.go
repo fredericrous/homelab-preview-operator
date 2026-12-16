@@ -23,16 +23,16 @@ import (
 
 func runKustomizationReconcile(t *testing.T, ks *kustomizev1.Kustomization) (*kustomizev1.Kustomization, ctrl.Result, error) {
 	t.Helper()
-	s := forgeScheme(t)
-	if err := v1.AddToScheme(s); err != nil {
+	scheme := forgeScheme(t)
+	if err := v1.AddToScheme(scheme); err != nil {
 		t.Fatalf("adding preview API to scheme: %v", err)
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(ks).Build()
-	r := &KustomizationReconciler{Client: c, Log: logr.Discard(), Scheme: s, PreviewDomain: "example.test"}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ks).Build()
+	reconciler := &KustomizationReconciler{Client: fakeClient, Log: logr.Discard(), Scheme: scheme, PreviewDomain: "example.test"}
 	key := types.NamespacedName{Namespace: ks.Namespace, Name: ks.Name}
-	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	res, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
 	var got kustomizev1.Kustomization
-	if gerr := c.Get(context.Background(), key, &got); gerr != nil && client.IgnoreNotFound(gerr) != nil {
+	if gerr := client.IgnoreNotFound(fakeClient.Get(context.Background(), key, &got)); gerr != nil {
 		t.Fatalf("reading back the Kustomization: %v", gerr)
 	}
 	return &got, res, err
@@ -90,14 +90,14 @@ func TestKustomizationReconcilePreviewConfigChangedResuspends(t *testing.T) {
 	if !got.Spec.Suspend {
 		t.Error("Kustomization not suspended")
 	}
-	a := got.GetAnnotations()
-	if _, ok := a[PatchesAppliedAnnotation]; ok {
+	annotations := got.GetAnnotations()
+	if _, ok := annotations[PatchesAppliedAnnotation]; ok {
 		t.Error("patches-applied annotation kept")
 	}
-	if _, ok := a[CredentialsPatchedAnnotation]; ok {
+	if _, ok := annotations[CredentialsPatchedAnnotation]; ok {
 		t.Error("credentials-patched annotation kept")
 	}
-	if a[InfraCreatedAnnotation] != "true" {
+	if annotations[InfraCreatedAnnotation] != "true" {
 		t.Error("infra-created must be kept so nothing re-clones")
 	}
 }
@@ -145,8 +145,11 @@ func TestKustomizationReconcileDeletionDropsFinalizer(t *testing.T) {
 	now := metav1.Now()
 	ks.DeletionTimestamp = &now
 	controllerutil.AddFinalizer(ks, PreviewFinalizer)
-	_, res, err := runKustomizationReconcile(t, ks)
+	got, res, err := runKustomizationReconcile(t, ks)
 	if err != nil || res != (ctrl.Result{}) {
 		t.Fatalf("want empty result, got %+v, %v", res, err)
+	}
+	if controllerutil.ContainsFinalizer(got, PreviewFinalizer) {
+		t.Error("finalizer kept after teardown")
 	}
 }

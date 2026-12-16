@@ -178,19 +178,19 @@ func main() {
 
 // registerControllers wires the three reconcilers into the manager. Any
 // failure is fatal.
-func registerControllers(mgr ctrl.Manager, restConfig *rest.Config, flags *operatorFlags, githubAppSecretRef, forgeTokenSecretRef types.NamespacedName) {
+func registerControllers(manager ctrl.Manager, restConfig *rest.Config, flags *operatorFlags, githubAppSecretRef, forgeTokenSecretRef types.NamespacedName) {
 	var err error
 	if err = (&controller.KustomizationReconciler{
-		Client:        mgr.GetClient(),
+		Client:        manager.GetClient(),
 		Log:           ctrl.Log.WithName("controllers").WithName("Kustomization"),
-		Scheme:        mgr.GetScheme(),
+		Scheme:        manager.GetScheme(),
 		PreviewDomain: flags.previewDomain,
 		GitRepo:       flags.gitRepo,
 		GitProvider:   flags.gitProvider,
 		GitAPIBaseURL: flags.gitAPIBaseURL,
 
 		ForgeTokenSecret: forgeTokenSecretRef,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(manager); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Kustomization")
 		os.Exit(1)
 	}
@@ -209,7 +209,7 @@ func registerControllers(mgr ctrl.Manager, restConfig *rest.Config, flags *opera
 	var reporter controller.CheckRunReporter
 	if githubAppSecretRef.Name != "" {
 		reporter = &controller.GitHubAppReporter{
-			Reader:     mgr.GetClient(),
+			Reader:     manager.GetClient(),
 			SecretRef:  githubAppSecretRef,
 			API:        githubapp.NewClient(flags.githubAPIBaseURL, nil, nil),
 			RepoPrefix: flags.checkRunRepoPrefix,
@@ -219,14 +219,14 @@ func registerControllers(mgr ctrl.Manager, restConfig *rest.Config, flags *opera
 	}
 
 	if err = (&controller.MigrationCheckReconciler{
-		Client:     mgr.GetClient(),
+		Client:     manager.GetClient(),
 		Log:        ctrl.Log.WithName("controllers").WithName("MigrationCheck"),
-		Scheme:     mgr.GetScheme(),
+		Scheme:     manager.GetScheme(),
 		Clock:      clock.RealClock{},
 		Logs:       controller.NewPodLogTailer(clientset),
 		ProbeImage: flags.probeImage,
 		Reporter:   reporter,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(manager); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "MigrationCheck")
 		os.Exit(1)
 	}
@@ -241,15 +241,15 @@ func registerControllers(mgr ctrl.Manager, restConfig *rest.Config, flags *opera
 	}
 
 	if err = (&controller.PreviewCheckReconciler{
-		Client:        mgr.GetClient(),
+		Client:        manager.GetClient(),
 		Log:           ctrl.Log.WithName("controllers").WithName("PreviewCheck"),
 		Logs:          controller.NewPodLogTailer(clientset),
 		Clock:         clock.RealClock{},
-		Recorder:      mgr.GetEventRecorderFor("previewcheck"),
+		Recorder:      manager.GetEventRecorderFor("previewcheck"),
 		PreviewDomain: flags.previewDomain,
 		ProbeImage:    flags.probeImage,
 		Enricher:      enricher,
-	}).SetupWithManager(mgr); err != nil {
+	}).SetupWithManager(manager); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PreviewCheck")
 		os.Exit(1)
 	}

@@ -117,29 +117,29 @@ func (r *MigrationCheckReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 // reconcileDelete reports the cancellation, tears the clone down and drops the
 // finalizer.
-func (r *MigrationCheckReconciler) reconcileDelete(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck) (ctrl.Result, error) {
+func (r *MigrationCheckReconciler) reconcileDelete(requestContext context.Context, log logr.Logger, mc *previewv1.MigrationCheck) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(mc, migrationCheckFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	r.reportCancelled(ctx, mc)
-	if err := r.teardown(ctx, log, mc); err != nil {
+	r.reportCancelled(requestContext, mc)
+	if err := r.teardown(requestContext, log, mc); err != nil {
 		log.Error(err, "teardown failed, will retry")
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
 	controllerutil.RemoveFinalizer(mc, migrationCheckFinalizer)
-	if err := r.Update(ctx, mc); err != nil {
+	if err := r.Update(requestContext, mc); err != nil {
 		return requeueOnConflict(err)
 	}
 	return ctrl.Result{}, nil
 }
 
 // dispatchPhase runs the step for the check's current phase.
-func (r *MigrationCheckReconciler) dispatchPhase(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck) (ctrl.Result, error) {
+func (r *MigrationCheckReconciler) dispatchPhase(requestContext context.Context, log logr.Logger, mc *previewv1.MigrationCheck) (ctrl.Result, error) {
 	switch mc.Status.Phase {
 	case "", previewv1.MigrationCheckPending:
-		return r.provision(ctx, log, mc)
+		return r.provision(requestContext, log, mc)
 	case previewv1.MigrationCheckProvisioning:
-		return r.checkReady(ctx, log, mc)
+		return r.checkReady(requestContext, log, mc)
 	case previewv1.MigrationCheckReady:
 		if mc.Spec.Probe == nil {
 			// Push flow: re-queue near TTL expiry so the clone is GC'd even if
@@ -147,11 +147,11 @@ func (r *MigrationCheckReconciler) dispatchPhase(ctx context.Context, log logr.L
 			_, remaining := r.ttlExpired(mc)
 			return ctrl.Result{RequeueAfter: remaining}, nil
 		}
-		return r.startProbe(ctx, log, mc)
+		return r.startProbe(requestContext, log, mc)
 	case previewv1.MigrationCheckRunning:
-		return r.checkProbe(ctx, log, mc)
+		return r.checkProbe(requestContext, log, mc)
 	default: // Passed, Failed, Expired
-		if err := r.publishReport(ctx, mc); err != nil {
+		if err := r.publishReport(requestContext, mc); err != nil {
 			log.V(1).Info("check run report pending", "error", err.Error())
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}

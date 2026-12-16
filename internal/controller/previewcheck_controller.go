@@ -176,16 +176,16 @@ func (r *PreviewCheckReconciler) Reconcile(ctx context.Context, req ctrl.Request
 }
 
 // reconcileDelete tears down the check's Jobs and drops the finalizer.
-func (r *PreviewCheckReconciler) reconcileDelete(ctx context.Context, log logr.Logger, pc *previewv1.PreviewCheck) (ctrl.Result, error) {
+func (r *PreviewCheckReconciler) reconcileDelete(requestContext context.Context, log logr.Logger, pc *previewv1.PreviewCheck) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(pc, previewCheckFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.teardown(ctx, log, pc); err != nil {
+	if err := r.teardown(requestContext, log, pc); err != nil {
 		log.Error(err, "teardown failed, will retry")
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 	}
 	controllerutil.RemoveFinalizer(pc, previewCheckFinalizer)
-	if err := r.Update(ctx, pc); err != nil {
+	if err := r.Update(requestContext, pc); err != nil {
 		return requeueOnConflict(err)
 	}
 	return ctrl.Result{}, nil
@@ -193,13 +193,13 @@ func (r *PreviewCheckReconciler) reconcileDelete(ctx context.Context, log logr.L
 
 // guardLifecycle answers the terminal, first-pass and TTL cases. done reports
 // that the pass ends here with res.
-func (r *PreviewCheckReconciler) guardLifecycle(ctx context.Context, log logr.Logger, pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, now time.Time) (ctrl.Result, bool, error) {
+func (r *PreviewCheckReconciler) guardLifecycle(requestContext context.Context, log logr.Logger, pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, now time.Time) (ctrl.Result, bool, error) {
 	// Terminal phases are never left. The only thing that still happens to a
 	// terminal CR is the self-delete backstop, well after its TTL.
 	if pc.Status.Phase.IsTerminal() {
 		if pc.Status.ExpiresAt != nil && now.After(pc.Status.ExpiresAt.Add(selfDeleteGrace)) {
 			log.Info("deleting terminal PreviewCheck past its TTL grace", "phase", pc.Status.Phase)
-			return ctrl.Result{}, true, client.IgnoreNotFound(r.Delete(ctx, pc))
+			return ctrl.Result{}, true, client.IgnoreNotFound(r.Delete(requestContext, pc))
 		}
 		return ctrl.Result{}, true, nil
 	}
@@ -208,7 +208,7 @@ func (r *PreviewCheckReconciler) guardLifecycle(ctx context.Context, log logr.Lo
 	if pc.Status.StartedAt == nil {
 		pc.Status.StartedAt = &metav1.Time{Time: now}
 		pc.Status.ExpiresAt = &metav1.Time{Time: now.Add(time.Duration(spec.TTLSeconds) * time.Second)}
-		res, err := r.publish(ctx, log, pc, statusUpdate{
+		res, err := r.publish(requestContext, log, pc, statusUpdate{
 			phase:   previewv1.PreviewCheckPending,
 			reason:  previewv1.ReasonPending,
 			message: "waiting for the preview environment",
@@ -219,7 +219,7 @@ func (r *PreviewCheckReconciler) guardLifecycle(ctx context.Context, log logr.Lo
 
 	// TTL: an abandoned check stops costing reconciles.
 	if pc.Status.ExpiresAt != nil && !now.Before(pc.Status.ExpiresAt.Time) {
-		res, err := r.publish(ctx, log, pc, statusUpdate{
+		res, err := r.publish(requestContext, log, pc, statusUpdate{
 			phase:   previewv1.PreviewCheckExpired,
 			reason:  previewv1.ReasonTimeout,
 			message: "TTL expired before a verdict was reached",
