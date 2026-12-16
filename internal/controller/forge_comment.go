@@ -216,12 +216,12 @@ type restCommentClient struct {
 
 // tokenLogin resolves the login the forge token authenticates as, once per
 // client. A failure is never cached.
-func (c *restCommentClient) tokenLogin(ctx context.Context) (string, error) {
+func (c *restCommentClient) tokenLogin(requestContext context.Context) (string, error) {
 	if c.ownLogin != "" {
 		return c.ownLogin, nil
 	}
 
-	req, err := c.newRequest(ctx, http.MethodGet, c.baseURL+"/user", "")
+	req, err := c.newRequest(requestContext, http.MethodGet, c.baseURL+"/user", "")
 	if err != nil {
 		return "", fmt.Errorf("resolving token login (GET /user): %w", err)
 	}
