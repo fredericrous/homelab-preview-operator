@@ -37,6 +37,8 @@ const (
 
 	// maxErrorBodyBytes caps how much of a response body an error echoes.
 	maxErrorBodyBytes = 200
+	// maxUserBodyBytes bounds the GET /user response the decoder reads.
+	maxUserBodyBytes = 1 << 20
 )
 
 // ForgeConfig identifies the forge hosting the pull request to comment on.
@@ -207,7 +209,8 @@ type restCommentClient struct {
 	client   *http.Client
 
 	// ownLogin is the token's account login, resolved lazily by tokenLogin and
-	// set only on success.
+	// set only on success. It is not synchronised: a client is built per
+	// PostPRComment call and is not safe for concurrent use.
 	ownLogin string
 }
 
@@ -227,7 +230,7 @@ func (c *restCommentClient) tokenLogin(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving token login (GET /user): %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }() // read-only response; a close failure loses no data
 
 	if resp.StatusCode != http.StatusOK {
 		msg := fmt.Sprintf("resolving token login (GET /user): %s API returned %d", c.provider, resp.StatusCode)
@@ -238,7 +241,7 @@ func (c *restCommentClient) tokenLogin(ctx context.Context) (string, error) {
 	}
 
 	var user forgeUser
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUserBodyBytes)).Decode(&user); err != nil {
 		return "", fmt.Errorf("resolving token login (GET /user): decoding response: %w", err)
 	}
 	if user.Login == "" {
@@ -365,6 +368,10 @@ func (c *restCommentClient) checkStatus(resp *http.Response, want int) error {
 	if resp.StatusCode == want {
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-	return fmt.Errorf("%s API returned %d: %s", c.provider, resp.StatusCode, string(body))
+	// An auth failure's body may echo the credential, so it is left out.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%s API returned %d", c.provider, resp.StatusCode)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes)) // best effort: the status already says what failed
+	return fmt.Errorf("%s API returned %d: %s", c.provider, resp.StatusCode, strings.ToValidUTF8(string(body), ""))
 }

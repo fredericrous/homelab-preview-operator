@@ -539,15 +539,15 @@ func TestPostPRCommentOwnership(t *testing.T) {
 				}
 				skipLines := sink.matching("Skipping marker comment")
 				if tt.skippedLogged {
-					if len(skipLines) != 1 || !strings.Contains(skipLines[0], "41") || !strings.Contains(skipLines[0], "mallory") || !strings.Contains(skipLines[0], "operator-bot") || !strings.Contains(skipLines[0], "7") {
-						t.Errorf("skip log = %q", skipLines)
+					if len(skipLines) != 1 || skipLines[0]["pr"] != "7" || skipLines[0]["commentID"] != 41 || skipLines[0]["author"] != "mallory" || skipLines[0]["tokenLogin"] != "operator-bot" {
+						t.Errorf("skip log = %v", skipLines)
 					}
 				} else if len(skipLines) != 0 {
-					t.Errorf("unexpected skip log %q", skipLines)
+					t.Errorf("unexpected skip log %v", skipLines)
 				}
 				for _, line := range sink.lines {
-					if strings.Contains(line, "secret-token") {
-						t.Errorf("log leaks token: %s", line)
+					if text := fmt.Sprint(line.msg, line.kv); strings.Contains(text, "secret-token") {
+						t.Errorf("log leaks token: %s", text)
 					}
 				}
 			})
@@ -589,24 +589,32 @@ func TestPostPRCommentFailsClosedWithoutLogin(t *testing.T) {
 				if got := strings.Contains(err.Error(), "read:user"); got != tt.hint {
 					t.Errorf("read:user hint = %v, want %v: %v", got, tt.hint, err)
 				}
+				if !strings.Contains(err.Error(), testTokenRef.String()) {
+					t.Errorf("error does not name the token Secret: %v", err)
+				}
 			})
 		}
 	}
 }
 
-func TestFindCommentTokenNotInErrorWhenBodyEchoesAuthorization(t *testing.T) {
+func TestTokenNotInErrorWhenBodyEchoesAuthorization(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		w.Write([]byte(r.Header.Get("Authorization")))
 	}))
 	defer server.Close()
 
-	_, err := newGiteaClient(server.URL, "tok-abc123").FindComment(context.Background(), "o/r", "7")
-	if err == nil {
-		t.Fatal("expected an error")
-	}
-	if strings.Contains(err.Error(), "tok-abc123") {
-		t.Errorf("error leaks the token: %v", err)
+	c := newGiteaClient(server.URL, "tok-abc123")
+	_, findErr := c.FindComment(context.Background(), "o/r", "7")
+	createErr := c.CreateComment(context.Background(), "o/r", "7", "b")
+	updateErr := c.UpdateComment(context.Background(), "o/r", 41, "b")
+	for _, err := range []error{findErr, createErr, updateErr} {
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if strings.Contains(err.Error(), "tok-abc123") {
+			t.Errorf("error leaks the token: %v", err)
+		}
 	}
 }
 
@@ -659,15 +667,21 @@ func TestUserRoutePaths(t *testing.T) {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/user") {
 				*dst = r.URL.Path
+				w.Write([]byte(`{"login":"operator-bot"}`))
+				return
 			}
-			w.Write([]byte(`{"login":"operator-bot"}`))
+			w.Write([]byte(`[]`))
 		}))
 	}
 	s1, s2 := record(&gitea), record(&github)
 	defer s1.Close()
 	defer s2.Close()
-	_, _ = newGiteaClient(s1.URL, "t").FindComment(context.Background(), "o/r", "7")
-	_, _ = newGitHubClient(s2.URL, "t").FindComment(context.Background(), "o/r", "7")
+	if _, err := newGiteaClient(s1.URL, "t").FindComment(context.Background(), "o/r", "7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newGitHubClient(s2.URL, "t").FindComment(context.Background(), "o/r", "7"); err != nil {
+		t.Fatal(err)
+	}
 	if gitea != "/api/v1/user" || github != "/user" {
 		t.Errorf("paths = %q, %q", gitea, github)
 	}
@@ -689,24 +703,35 @@ func TestCheckStatusTruncatesBody(t *testing.T) {
 	}
 }
 
-// captureSink records Info lines as flat strings.
-type captureSink struct{ lines []string }
+// captureSink records each Info line's message and key/value pairs.
+type captureSink struct{ lines []capturedLine }
+
+type capturedLine struct {
+	msg string
+	kv  map[string]any
+}
 
 func (s *captureSink) Init(logr.RuntimeInfo) {}
 func (s *captureSink) Enabled(int) bool      { return true }
 func (s *captureSink) Error(err error, msg string, kv ...any) {
-	s.lines = append(s.lines, fmt.Sprint("ERR ", msg, err, kv))
+	s.Info(0, "ERR "+msg, append(kv, "error", err)...)
 }
 func (s *captureSink) Info(_ int, msg string, kv ...any) {
-	s.lines = append(s.lines, fmt.Sprint(msg, " ", kv))
+	pairs := map[string]any{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		pairs[fmt.Sprint(kv[i])] = kv[i+1]
+	}
+	s.lines = append(s.lines, capturedLine{msg: msg, kv: pairs})
 }
 func (s *captureSink) WithValues(...any) logr.LogSink { return s }
 func (s *captureSink) WithName(string) logr.LogSink   { return s }
-func (s *captureSink) matching(prefix string) []string {
-	var out []string
+
+// matching returns the key/value pairs of each line whose message starts with prefix.
+func (s *captureSink) matching(prefix string) []map[string]any {
+	var out []map[string]any
 	for _, l := range s.lines {
-		if strings.HasPrefix(l, prefix) {
-			out = append(out, l)
+		if strings.HasPrefix(l.msg, prefix) {
+			out = append(out, l.kv)
 		}
 	}
 	return out
