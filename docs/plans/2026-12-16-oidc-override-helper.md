@@ -1,6 +1,6 @@
 ---
 phases: [1]
-status: active
+status: done
 branch: prog/follow-ups/t71-preview-operator-oidc-override-helper
 repos: [homelab-preview-operator]
 adrs: []
@@ -68,6 +68,13 @@ No change to the Secret name, its key, the env var match or patch output.
 | Both builders | `go test ./internal/controller -run TestBuildAllPatches` | Helm and plain output name `preview-oidc-client-secret-<pr>` | ok on origin/main's code and on the branch; mutant (plain call removed) fails `TestBuildAllPatchesPlainWithEnvMapping` |
 | Vet | `go vet ./...` | clean | clean |
 | Lint | `make lint` | 0 issues | not run locally: the pinned golangci-lint 2.11.4 (go1.26 build) panics on this host's go1.27.5 stdlib; CI's `make lint` in pr.yml is the check |
+
+## Implementation review
+
+- implementation-review (opus): approve, no findings; helper matches both removed loops.
+- code-review-backend (sonnet): approve. One low finding, declined: the empty-`envName` subtest records the existing behaviour on purpose, because the plan forbids a behaviour change.
+- code-review-language lang:go (sonnet): approve-with-changes, all low, all declined. Ownership of the slice: both callers pass a fresh `buildEnvPatches` slice. Shared name and key constants: the other user, `preview_handler.go`, is a non-goal. The empty-`envName` guard would change behaviour. `strings.Contains` on YAML is the file's existing style.
+- Open follow-up: whether an unset `OIDCClientSecret` should skip the override instead of matching an unnamed env patch.
 
 ## Full reviews (reference)
 
