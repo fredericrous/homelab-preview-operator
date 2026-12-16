@@ -25,9 +25,13 @@ unchanged and green.
 ## Code review
 - homelab-preview-operator: backend, lang:go (no manifest, chart or CLI change)
 
+## Implementation review
+
+- implementation-review (opus): approve-with-changes, no behaviour change found; two plan-table findings fixed.
+
 ## Verification
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
-| gocognit | `gocognit -over 15` on the four functions | none listed | none listed (4 functions) |
-| Unit tests | `go test ./api/... ./internal/... -race` | pass, tests unmodified | pass -race, tests unmodified |
+| gocognit | `gocognit -over 15` on the four functions | none listed | empty for Kustomization, PreviewCheck and MigrationCheck Reconcile and main |
+| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | ok, tests unmodified (internal/controller 308 s) |
