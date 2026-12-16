@@ -21,7 +21,7 @@ import (
 // Characterization of KustomizationReconciler.Reconcile's state machine: the
 // requeue each state returns and the annotations and suspend flag it leaves.
 
-func runKustomizationReconcile(t *testing.T, ks *kustomizev1.Kustomization) (ctrl.Result, error, *kustomizev1.Kustomization) {
+func runKustomizationReconcile(t *testing.T, ks *kustomizev1.Kustomization) (*kustomizev1.Kustomization, ctrl.Result, error) {
 	t.Helper()
 	s := forgeScheme(t)
 	if err := v1.AddToScheme(s); err != nil {
@@ -35,10 +35,10 @@ func runKustomizationReconcile(t *testing.T, ks *kustomizev1.Kustomization) (ctr
 	if gerr := c.Get(context.Background(), key, &got); gerr != nil && client.IgnoreNotFound(gerr) != nil {
 		t.Fatalf("reading back the Kustomization: %v", gerr)
 	}
-	return res, err, &got
+	return &got, res, err
 }
 
-func reconcileTestKS(annotations map[string]string, finalizer bool) *kustomizev1.Kustomization {
+func reconcileTestKS(annotations map[string]string) *kustomizev1.Kustomization {
 	ks := &kustomizev1.Kustomization{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        "app",
@@ -47,16 +47,13 @@ func reconcileTestKS(annotations map[string]string, finalizer bool) *kustomizev1
 			Annotations: annotations,
 		},
 	}
-	if finalizer {
-		controllerutil.AddFinalizer(ks, PreviewFinalizer)
-	}
 	return ks
 }
 
 func reconcileTestHash() string { return hashPreviewConfigSpec(&v1.PreviewConfig{}) }
 
 func TestKustomizationReconcileAddsFinalizerAndRequeues(t *testing.T) {
-	res, err, got := runKustomizationReconcile(t, reconcileTestKS(nil, false))
+	got, res, err := runKustomizationReconcile(t, reconcileTestKS(nil))
 	if err != nil || !res.Requeue {
 		t.Fatalf("want Requeue without error, got %+v, %v", res, err)
 	}
@@ -66,9 +63,9 @@ func TestKustomizationReconcileAddsFinalizerAndRequeues(t *testing.T) {
 }
 
 func TestKustomizationReconcileIgnoresNonPreview(t *testing.T) {
-	ks := reconcileTestKS(nil, false)
+	ks := reconcileTestKS(nil)
 	ks.Labels = nil
-	res, err, got := runKustomizationReconcile(t, ks)
+	got, res, err := runKustomizationReconcile(t, ks)
 	if err != nil || res != (ctrl.Result{}) {
 		t.Fatalf("want empty result, got %+v, %v", res, err)
 	}
@@ -83,8 +80,10 @@ func TestKustomizationReconcilePreviewConfigChangedResuspends(t *testing.T) {
 		CredentialsPatchedAnnotation: "true",
 		InfraCreatedAnnotation:       "true",
 		ConfigHashAnnotation:         "stale",
-	}, true)
-	res, err, got := runKustomizationReconcile(t, ks)
+	})
+	ks.Spec.Patches = []kustomize.Patch{{Patch: "- op: add"}}
+	controllerutil.AddFinalizer(ks, PreviewFinalizer)
+	got, res, err := runKustomizationReconcile(t, ks)
 	if err != nil || res.RequeueAfter != 5*time.Second {
 		t.Fatalf("want 5s requeue, got %+v, %v", res, err)
 	}
@@ -109,8 +108,9 @@ func TestKustomizationReconcileClearedPatchesResuspends(t *testing.T) {
 		CredentialsPatchedAnnotation: "true",
 		InfraCreatedAnnotation:       "true",
 		ConfigHashAnnotation:         reconcileTestHash(),
-	}, true)
-	res, err, got := runKustomizationReconcile(t, ks)
+	})
+	controllerutil.AddFinalizer(ks, PreviewFinalizer)
+	got, res, err := runKustomizationReconcile(t, ks)
 	if err != nil || res.RequeueAfter != 5*time.Second {
 		t.Fatalf("want 5s requeue, got %+v, %v", res, err)
 	}
@@ -128,13 +128,25 @@ func TestKustomizationReconcileSettledIsQuiet(t *testing.T) {
 		CredentialsPatchedAnnotation: "true",
 		InfraCreatedAnnotation:       "true",
 		ConfigHashAnnotation:         reconcileTestHash(),
-	}, true)
+	})
 	ks.Spec.Patches = []kustomize.Patch{{Patch: "- op: add"}}
-	res, err, got := runKustomizationReconcile(t, ks)
+	controllerutil.AddFinalizer(ks, PreviewFinalizer)
+	got, res, err := runKustomizationReconcile(t, ks)
 	if err != nil || res != (ctrl.Result{}) {
 		t.Fatalf("want empty result, got %+v, %v", res, err)
 	}
 	if got.Spec.Suspend {
 		t.Error("a settled Kustomization was suspended")
+	}
+}
+
+func TestKustomizationReconcileDeletionDropsFinalizer(t *testing.T) {
+	ks := reconcileTestKS(nil)
+	now := metav1.Now()
+	ks.DeletionTimestamp = &now
+	controllerutil.AddFinalizer(ks, PreviewFinalizer)
+	_, res, err := runKustomizationReconcile(t, ks)
+	if err != nil || res != (ctrl.Result{}) {
+		t.Fatalf("want empty result, got %+v, %v", res, err)
 	}
 }

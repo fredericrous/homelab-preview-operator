@@ -135,7 +135,7 @@ func (r *KustomizationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// New flow: 3-state progression after patches are applied
 	if annotations[PatchesAppliedAnnotation] == "true" {
-		return r.reconcilePatched(ctx, &ks, handler, appName, annotations, log)
+		return r.reconcilePatched(ctx, &ks, handler, appName, log)
 	}
 
 	// Backward compatibility: not suspended, no patches-applied annotation → old flow
@@ -182,7 +182,8 @@ func (r *KustomizationReconciler) prepareSuspended(ctx context.Context, ks *kust
 
 // resuspend drops the patch + credential state and suspends the Kustomization
 // so the next pass re-prepares it. infra-created is kept so nothing re-clones.
-func (r *KustomizationReconciler) resuspend(ctx context.Context, ks *kustomizev1.Kustomization, annotations map[string]string) (ctrl.Result, error) {
+func (r *KustomizationReconciler) resuspend(ctx context.Context, ks *kustomizev1.Kustomization) (ctrl.Result, error) {
+	annotations := ks.GetAnnotations()
 	delete(annotations, PatchesAppliedAnnotation)
 	delete(annotations, CredentialsPatchedAnnotation)
 	ks.SetAnnotations(annotations)
@@ -194,17 +195,19 @@ func (r *KustomizationReconciler) resuspend(ctx context.Context, ks *kustomizev1
 }
 
 // reconcilePatched runs the states that follow a successful patch pass.
-func (r *KustomizationReconciler) reconcilePatched(ctx context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, annotations map[string]string, log logr.Logger) (ctrl.Result, error) {
+func (r *KustomizationReconciler) reconcilePatched(ctx context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, log logr.Logger) (ctrl.Result, error) {
+	annotations := ks.GetAnnotations()
+
 	// Re-render if the PreviewConfig changed since we last prepared (e.g. an
 	// added removeContainers / extraEnv).
 	if hash, err := handler.PreviewConfigHash(ctx, ks.Namespace, appName); err == nil && hash != "" && annotations[ConfigHashAnnotation] != hash {
 		log.Info("PreviewConfig changed, re-rendering patches", "app", appName)
-		return r.resuspend(ctx, ks, annotations)
+		return r.resuspend(ctx, ks)
 	}
 
 	// State 2: Create infrastructure (CNPG, Redis, S3, etc.)
 	if annotations[InfraCreatedAnnotation] != "true" {
-		return r.createInfrastructure(ctx, ks, handler, appName, annotations, log)
+		return r.createInfrastructure(ctx, ks, handler, appName, log)
 	}
 
 	// State 3: Update patches with DB credentials once CNPG is ready
@@ -217,12 +220,12 @@ func (r *KustomizationReconciler) reconcilePatched(ctx context.Context, ks *kust
 		return ctrl.Result{}, nil
 	}
 
-	commentFailed := r.postCommentOnce(ctx, ks, appName, annotations, log)
+	commentFailed := r.postCommentOnce(ctx, ks, appName, log)
 
 	// All states complete — verify patches are still present (ResourceSet may overwrite)
 	if len(ks.Spec.Patches) == 0 {
 		log.Info("Patches were cleared (likely by ResourceSet), re-applying", "app", appName)
-		return r.resuspend(ctx, ks, annotations)
+		return r.resuspend(ctx, ks)
 	}
 
 	// Ensure HelmRelease has correct preview values (kustomize merge may not
@@ -242,7 +245,8 @@ func (r *KustomizationReconciler) reconcilePatched(ctx context.Context, ks *kust
 }
 
 // createInfrastructure creates the preview infrastructure and records it.
-func (r *KustomizationReconciler) createInfrastructure(ctx context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, annotations map[string]string, log logr.Logger) (ctrl.Result, error) {
+func (r *KustomizationReconciler) createInfrastructure(ctx context.Context, ks *kustomizev1.Kustomization, handler *PreviewHandler, appName string, log logr.Logger) (ctrl.Result, error) {
+	annotations := ks.GetAnnotations()
 	log.Info("Creating preview infrastructure", "app", appName)
 	if err := handler.CreateInfrastructure(ctx, ks, appName); err != nil {
 		log.Error(err, "Failed to create preview infrastructure")
@@ -261,7 +265,8 @@ func (r *KustomizationReconciler) createInfrastructure(ctx context.Context, ks *
 // non-blocking). A failed post is reported as true so the caller retries
 // after a minute: the comment is found by its marker and updated, so a retry
 // never duplicates it.
-func (r *KustomizationReconciler) postCommentOnce(ctx context.Context, ks *kustomizev1.Kustomization, appName string, annotations map[string]string, log logr.Logger) (failed bool) {
+func (r *KustomizationReconciler) postCommentOnce(ctx context.Context, ks *kustomizev1.Kustomization, appName string, log logr.Logger) (failed bool) {
+	annotations := ks.GetAnnotations()
 	if !r.shouldPostComment(annotations) {
 		return false
 	}
