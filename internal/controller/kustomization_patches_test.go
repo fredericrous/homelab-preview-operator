@@ -399,7 +399,7 @@ func TestBuildAllPatchesPlainWithEnvMapping(t *testing.T) {
 	}
 }
 
-func TestOverrideOIDCSecretRef(t *testing.T) {
+func TestWithOIDCSecretRef(t *testing.T) {
 	otherRef := &corev1.EnvVarSource{
 		SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "other"},
@@ -407,42 +407,44 @@ func TestOverrideOIDCSecretRef(t *testing.T) {
 		},
 	}
 
-	t.Run("match is rewritten, others kept", func(t *testing.T) {
-		envPatches := []EnvPatch{
+	t.Run("match is rewritten, others kept, input untouched", func(t *testing.T) {
+		input := []EnvPatch{
 			{Name: "DB_HOST", Value: "db"},
 			{Name: "OIDC_CLIENT_SECRET", ValueFrom: otherRef},
 			{Name: "API_KEY", ValueFrom: otherRef},
 		}
-		overrideOIDCSecretRef(envPatches, "OIDC_CLIENT_SECRET", "42")
+		got := withOIDCSecretRef(input, "OIDC_CLIENT_SECRET", "42")
 
-		ref := envPatches[1].ValueFrom.SecretKeyRef
+		ref := got[1].ValueFrom.SecretKeyRef
 		if ref.Name != "preview-oidc-client-secret-42" || ref.Key != "client_secret" {
 			t.Errorf("match not rewritten: got %s/%s", ref.Name, ref.Key)
 		}
-		if envPatches[0].Value != "db" || envPatches[0].ValueFrom != nil {
-			t.Errorf("DB_HOST changed: %+v", envPatches[0])
+		if got[0].Value != "db" || got[0].ValueFrom != nil {
+			t.Errorf("DB_HOST changed: %+v", got[0])
 		}
-		if envPatches[2].ValueFrom != otherRef {
-			t.Errorf("API_KEY changed: %+v", envPatches[2])
+		if got[2].ValueFrom != otherRef {
+			t.Errorf("API_KEY changed: %+v", got[2])
 		}
-	})
-
-	t.Run("no match leaves the slice unchanged", func(t *testing.T) {
-		envPatches := []EnvPatch{{Name: "DB_HOST", Value: "db"}, {Name: "API_KEY", ValueFrom: otherRef}}
-		overrideOIDCSecretRef(envPatches, "OIDC_CLIENT_SECRET", "42")
-		if envPatches[0].ValueFrom != nil || envPatches[1].ValueFrom != otherRef {
-			t.Errorf("slice changed without a match: %+v", envPatches)
+		if input[1].ValueFrom != otherRef {
+			t.Errorf("input slice was modified: %+v", input[1])
 		}
 	})
 
+	t.Run("no match returns an equal slice", func(t *testing.T) {
+		got := withOIDCSecretRef([]EnvPatch{{Name: "DB_HOST", Value: "db"}, {Name: "API_KEY", ValueFrom: otherRef}}, "OIDC_CLIENT_SECRET", "42")
+		if len(got) != 2 || got[0].ValueFrom != nil || got[1].ValueFrom != otherRef {
+			t.Errorf("slice changed without a match: %+v", got)
+		}
+	})
+
+	// Records the behaviour kept from the two removed loops; it is not a requirement.
 	t.Run("empty envName matches an unnamed entry only", func(t *testing.T) {
-		envPatches := []EnvPatch{{Name: "", Value: "x"}, {Name: "DB_HOST", Value: "db"}}
-		overrideOIDCSecretRef(envPatches, "", "42")
-		if envPatches[0].ValueFrom == nil || envPatches[0].ValueFrom.SecretKeyRef.Name != "preview-oidc-client-secret-42" {
-			t.Errorf("unnamed entry not rewritten: %+v", envPatches[0])
+		got := withOIDCSecretRef([]EnvPatch{{Name: "", Value: "x"}, {Name: "DB_HOST", Value: "db"}}, "", "42")
+		if got[0].ValueFrom == nil || got[0].ValueFrom.SecretKeyRef.Name != "preview-oidc-client-secret-42" {
+			t.Errorf("unnamed entry not rewritten: %+v", got[0])
 		}
-		if envPatches[1].ValueFrom != nil {
-			t.Errorf("DB_HOST changed: %+v", envPatches[1])
+		if got[1].ValueFrom != nil {
+			t.Errorf("DB_HOST changed: %+v", got[1])
 		}
 	})
 }

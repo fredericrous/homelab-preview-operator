@@ -471,7 +471,7 @@ func helmAppPatches(appName, prNumber, namespace, previewDomain string, config *
 	if config.Spec.EnvMapping != nil {
 		envPatches := h.buildEnvPatches(namespace, appName, prNumber, config)
 
-		overrideOIDCSecretRef(envPatches, config.Spec.EnvMapping.OIDCClientSecret, prNumber)
+		envPatches = withOIDCSecretRef(envPatches, config.Spec.EnvMapping.OIDCClientSecret, prNumber)
 
 		containerNames := config.Spec.EnvMapping.ContainerNames
 		if p := generatePostRendererPatch(appName, containerNames, envPatches); p != nil {
@@ -502,7 +502,7 @@ func plainAppPatches(appName, prNumber, namespace, previewDomain string, config 
 		h := &PreviewHandler{previewDomain: previewDomain}
 		envPatches := h.buildEnvPatches(namespace, appName, prNumber, config)
 
-		overrideOIDCSecretRef(envPatches, config.Spec.EnvMapping.OIDCClientSecret, prNumber)
+		envPatches = withOIDCSecretRef(envPatches, config.Spec.EnvMapping.OIDCClientSecret, prNumber)
 
 		containerNames := config.Spec.EnvMapping.ContainerNames
 		if p := generateDeploymentEnvPatches(appName, containerNames, envPatches); p != nil {
@@ -512,12 +512,14 @@ func plainAppPatches(appName, prNumber, namespace, previewDomain string, config 
 	return allPatches
 }
 
-// overrideOIDCSecretRef points each env patch named envName at the operator-created
-// Secret preview-oidc-client-secret-<prNumber>, key client_secret. It edits envPatches in place.
-func overrideOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) {
-	for i := range envPatches {
-		if envPatches[i].Name == envName {
-			envPatches[i].ValueFrom = &corev1.EnvVarSource{
+// withOIDCSecretRef returns a copy of envPatches in which each entry named envName points at
+// the operator-created Secret preview-oidc-client-secret-<prNumber>, key client_secret.
+func withOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) []EnvPatch {
+	out := make([]EnvPatch, len(envPatches))
+	copy(out, envPatches)
+	for i := range out {
+		if out[i].Name == envName {
+			out[i].ValueFrom = &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{
 						Name: fmt.Sprintf("preview-oidc-client-secret-%s", prNumber),
@@ -527,6 +529,7 @@ func overrideOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) {
 			}
 		}
 	}
+	return out
 }
 
 // setNestedMapValue sets a value in a nested map using dot-notation path

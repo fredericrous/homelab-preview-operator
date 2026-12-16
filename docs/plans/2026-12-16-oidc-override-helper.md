@@ -22,7 +22,7 @@ plan-id: p-01M9ZVD8QY8XT3VC46WR4CA91B
  today                          after this plan
  -----                          ---------------
  helmAppPatches  -> [loop]      helmAppPatches  -+
- plainAppPatches -> [loop]      plainAppPatches -+-> overrideOIDCSecretRef
+ plainAppPatches -> [loop]      plainAppPatches -+-> withOIDCSecretRef
 ```
 
 The OIDC secret override used to be written twice, once in each patch
@@ -42,8 +42,8 @@ operator that creates the Secret, so they belong in one place. The map `follow-u
 - [x] Phase 1 — fold the two copies into one helper.
   `internal/controller/kustomization_patches.go`,
   `internal/controller/kustomization_patches_test.go`.
-  Add `overrideOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string)`
-  holding the loop as written, and call it from both functions in place of
+  Add `withOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) []EnvPatch`
+  holding the loop as written on a returned copy, and call it from both functions in place of
   the two copies. Tests: the helper rewrites the match to Secret
   `preview-oidc-client-secret-<pr>`, key `client_secret`, keeps the others,
   and covers no match and an empty `envName`; a plain-deployment
@@ -63,8 +63,8 @@ No change to the Secret name, its key, the env var match or patch output.
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
-| Helper test | `go test ./internal/controller -run TestOverrideOIDCSecretRef` | pass | ok, 3 subtests |
-| Unit tests | `go test ./api/... ./internal/... ./cmd/...` | pass, existing tests unmodified | ok, 347 PASS, 3 env-gated SKIPs; test diff only adds |
+| Helper test (gate) | `go test ./internal/controller -run TestWithOIDCSecretRef` | pass | ok, 3 subtests, input slice unchanged |
+| Unit tests (gate) | `go test ./api/... ./internal/... ./cmd/...` | pass, existing tests unmodified | ok, 347 PASS, 3 env-gated SKIPs; test diff only adds |
 | Both builders | `go test ./internal/controller -run TestBuildAllPatches` | Helm and plain output name `preview-oidc-client-secret-<pr>` | ok on origin/main's code and on the branch; mutant (plain call removed) fails `TestBuildAllPatchesPlainWithEnvMapping` |
 | Vet | `go vet ./...` | clean | clean |
 | Lint | `make lint` | 0 issues | not run locally: the pinned golangci-lint 2.11.4 (go1.26 build) panics on this host's go1.27.5 stdlib; CI's `make lint` in pr.yml is the check |
@@ -74,6 +74,8 @@ No change to the Secret name, its key, the env var match or patch output.
 - implementation-review (opus): approve, no findings; helper matches both removed loops.
 - code-review-backend (sonnet): approve. One low finding, declined: the empty-`envName` subtest records the existing behaviour on purpose, because the plan forbids a behaviour change.
 - code-review-language lang:go (sonnet): approve-with-changes, all low, all declined. Ownership of the slice: both callers pass a fresh `buildEnvPatches` slice. Shared name and key constants: the other user, `preview_handler.go`, is a non-goal. The empty-`envName` guard would change behaviour. `strings.Contains` on YAML is the file's existing style.
+- Implementation review (opus, with brief) round 1: approve-with-changes. Blocking: the helper mutated its argument (`values.immutable-by-default`), so it became `withOIDCSecretRef`, which returns a copy and has a test that the input is unchanged. Low: the suite rows are now labelled as gates.
+- Profiles with briefs: backend approve (the shared Secret-name constant with `preview_handler.go` goes to the follow-up); lang:go approve.
 - Open follow-up: whether an unset `OIDCClientSecret` should skip the override instead of matching an unnamed env patch.
 
 ## Full reviews (reference)
