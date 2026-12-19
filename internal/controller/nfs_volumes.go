@@ -49,11 +49,8 @@ func (h *PreviewHandler) resolveNFSVolumes(ctx context.Context, appName string, 
 	if config.Spec.DeploymentType == v1.DeploymentTypeHelm {
 		return nil, stderrors.New("nfsVolumes supports raw-manifest Deployments only; Helm-rendered Deployments are not patched")
 	}
-	cv := config.Spec.ConfigVolume
-	for _, entry := range config.Spec.NFSVolumes {
-		if cv != nil && cv.ClaimName == entry.ClaimName {
-			return nil, fmt.Errorf("claim %q is in both configVolume.claimName and nfsVolumes; use one", entry.ClaimName)
-		}
+	if err := checkNFSVolumesClaimConflict(config); err != nil {
+		return nil, err
 	}
 
 	var deployment appsv1.Deployment
@@ -65,30 +62,56 @@ func (h *PreviewHandler) resolveNFSVolumes(ctx context.Context, appName string, 
 	var mounts []nfsMount
 	for _, entry := range config.Spec.NFSVolumes {
 
-		var volumeNames []string
-		for _, volume := range deployment.Spec.Template.Spec.Volumes {
-			if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == entry.ClaimName {
-				volumeNames = append(volumeNames, volume.Name)
-			}
-		}
+		volumeNames := pvcVolumeNames(&deployment, entry.ClaimName)
 		if len(volumeNames) == 0 {
 			return nil, fmt.Errorf("nfsVolumes claim %q is not used as a persistentVolumeClaim volume by Deployment %q in namespace %q", entry.ClaimName, appName, appName)
 		}
-		volume, err := h.readBoundPV(ctx, appName, entry.ClaimName)
-		if stderrors.Is(err, errClaimNotBound) {
-			return nil, fmt.Errorf("nfsVolumes claim %q in namespace %q is not bound to a PV", entry.ClaimName, appName)
-		}
+		volume, err := h.readNFSBoundPV(ctx, appName, entry.ClaimName)
 		if err != nil {
-			return nil, fmt.Errorf("nfsVolumes claim %q: %w", entry.ClaimName, err)
-		}
-		if volume.Spec.NFS == nil {
-			return nil, fmt.Errorf("nfsVolumes claim %q is bound to PV %q, which has no spec.nfs", entry.ClaimName, volume.Name)
+			return nil, err
 		}
 		for _, name := range volumeNames {
 			mounts = append(mounts, nfsMount{VolumeName: name, Server: volume.Spec.NFS.Server, Path: volume.Spec.NFS.Path})
 		}
 	}
 	return mounts, nil
+}
+
+// checkNFSVolumesClaimConflict rejects a claim listed in both configVolume and nfsVolumes.
+func checkNFSVolumesClaimConflict(config *v1.PreviewConfig) error {
+	cv := config.Spec.ConfigVolume
+	for _, entry := range config.Spec.NFSVolumes {
+		if cv != nil && cv.ClaimName == entry.ClaimName {
+			return fmt.Errorf("claim %q is in both configVolume.claimName and nfsVolumes; use one", entry.ClaimName)
+		}
+	}
+	return nil
+}
+
+// pvcVolumeNames returns the names of every Deployment volume backed by claimName.
+func pvcVolumeNames(deployment *appsv1.Deployment, claimName string) []string {
+	var names []string
+	for _, volume := range deployment.Spec.Template.Spec.Volumes {
+		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
+			names = append(names, volume.Name)
+		}
+	}
+	return names
+}
+
+// readNFSBoundPV reads the PV bound to claimName and requires it to be NFS-backed.
+func (h *PreviewHandler) readNFSBoundPV(ctx context.Context, appName, claimName string) (*corev1.PersistentVolume, error) {
+	volume, err := h.readBoundPV(ctx, appName, claimName)
+	if stderrors.Is(err, errClaimNotBound) {
+		return nil, fmt.Errorf("nfsVolumes claim %q in namespace %q is not bound to a PV", claimName, appName)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("nfsVolumes claim %q: %w", claimName, err)
+	}
+	if volume.Spec.NFS == nil {
+		return nil, fmt.Errorf("nfsVolumes claim %q is bound to PV %q, which has no spec.nfs", claimName, volume.Name)
+	}
+	return volume, nil
 }
 
 // generateNFSVolumesPatch replaces each claimed volume with an inline read-only nfs volume.

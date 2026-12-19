@@ -151,6 +151,40 @@ func (r *PreviewCheckReconciler) checkHTTP(ctx context.Context, log logr.Logger,
 	}, nil
 }
 
+// scanReports collects the finding ids of every VulnerabilityReport describing
+// image. done is true when step is already the verdict for this pass.
+func (r *PreviewCheckReconciler) scanReports(ctx context.Context, env *checkEnv, image string) (ids []string, matched string, step checkStep, done bool, err error) {
+	reports := &unstructured.UnstructuredList{}
+	reports.SetGroupVersionKind(gvkVulnReportList)
+	if err = r.List(ctx, reports, client.InNamespace(env.nsName)); err != nil {
+		if step, ok := namespaceGoneStep(err); ok {
+			return nil, "", step, true, nil
+		}
+		return nil, "", checkStep{}, false, fmt.Errorf("list vulnerabilityreports in %s: %w", env.nsName, err)
+	}
+
+	for i := range reports.Items {
+		artifact := reportArtifact(&reports.Items[i])
+		if !previewcheck.MatchesImage(artifact, image) {
+			continue
+		}
+		matched = artifact.String()
+		ids = append(ids, reportVulnerabilityIDs(&reports.Items[i])...)
+	}
+	if matched == "" {
+		// trivy-operator queues roughly 240 workloads ahead of a new preview, so
+		// "not scanned yet" is the normal state for several minutes.
+		return nil, "", checkStep{
+			phase:   previewv1.CheckRunning,
+			reason:  previewv1.ReasonScanPending,
+			message: fmt.Sprintf("no VulnerabilityReport for %s yet", image),
+			requeue: 30 * time.Second,
+		}, true, nil
+	}
+
+	return ids, matched, checkStep{}, false, nil
+}
+
 // checkTrivy re-scores the previewed image's CVEs against the thresholds.
 func (r *PreviewCheckReconciler) checkTrivy(ctx context.Context, log logr.Logger, pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, env *checkEnv) (checkStep, error) {
 	image := spec.Image
@@ -170,34 +204,9 @@ func (r *PreviewCheckReconciler) checkTrivy(ctx context.Context, log logr.Logger
 	}
 	pc.Status.ResolvedImage = image
 
-	reports := &unstructured.UnstructuredList{}
-	reports.SetGroupVersionKind(gvkVulnReportList)
-	if err := r.List(ctx, reports, client.InNamespace(env.nsName)); err != nil {
-		if step, ok := namespaceGoneStep(err); ok {
-			return step, nil
-		}
-		return checkStep{}, fmt.Errorf("list vulnerabilityreports in %s: %w", env.nsName, err)
-	}
-
-	var ids []string
-	matched := ""
-	for i := range reports.Items {
-		artifact := reportArtifact(&reports.Items[i])
-		if !previewcheck.MatchesImage(artifact, image) {
-			continue
-		}
-		matched = artifact.String()
-		ids = append(ids, reportVulnerabilityIDs(&reports.Items[i])...)
-	}
-	if matched == "" {
-		// trivy-operator queues roughly 240 workloads ahead of a new preview, so
-		// "not scanned yet" is the normal state for several minutes.
-		return checkStep{
-			phase:   previewv1.CheckRunning,
-			reason:  previewv1.ReasonScanPending,
-			message: fmt.Sprintf("no VulnerabilityReport for %s yet", image),
-			requeue: 30 * time.Second,
-		}, nil
+	ids, matched, step, done, err := r.scanReports(ctx, env, image)
+	if done || err != nil {
+		return step, err
 	}
 
 	cves, dropped := previewcheck.ExtractCVEs(ids)
@@ -220,6 +229,11 @@ func (r *PreviewCheckReconciler) checkTrivy(ctx context.Context, log logr.Logger
 		}, nil
 	}
 
+	return r.trivyVerdict(ctx, log, spec, matched, cves, details)
+}
+
+// trivyVerdict enriches the scan's CVEs and judges them against the thresholds.
+func (r *PreviewCheckReconciler) trivyVerdict(ctx context.Context, log logr.Logger, spec previewv1.PreviewCheckSpec, matched string, cves []string, details map[string]string) (checkStep, error) {
 	if r.Enricher == nil {
 		return checkStep{
 			phase:   previewv1.CheckFailed,
@@ -478,16 +492,15 @@ func isInfraService(name string) bool {
 	}
 }
 
-// resolveWorkloadImage picks the image the trivy check should judge when the
-// caller did not name one: the app's own container, preferring a workload and a
-// container named after the app.
-func (r *PreviewCheckReconciler) resolveWorkloadImage(ctx context.Context, env *checkEnv) (string, error) {
+// listWorkloadPods lists the pod specs of the namespace's Deployments and
+// StatefulSets by workload name. A namespace that is going away yields none.
+func (r *PreviewCheckReconciler) listWorkloadPods(ctx context.Context, env *checkEnv) ([]string, map[string]corev1.PodSpec, error) {
 	deployments := &appsv1.DeploymentList{}
 	if err := r.List(ctx, deployments, client.InNamespace(env.nsName)); err != nil {
 		if namespaceUnavailable(err) {
-			return "", nil
+			return nil, nil, nil
 		}
-		return "", fmt.Errorf("list deployments in %s: %w", env.nsName, err)
+		return nil, nil, fmt.Errorf("list deployments in %s: %w", env.nsName, err)
 	}
 	names := make([]string, 0, len(deployments.Items))
 	pods := map[string]corev1.PodSpec{}
@@ -500,9 +513,9 @@ func (r *PreviewCheckReconciler) resolveWorkloadImage(ctx context.Context, env *
 	statefulsets := &appsv1.StatefulSetList{}
 	if err := r.List(ctx, statefulsets, client.InNamespace(env.nsName)); err != nil {
 		if namespaceUnavailable(err) {
-			return "", nil
+			return nil, nil, nil
 		}
-		return "", fmt.Errorf("list statefulsets in %s: %w", env.nsName, err)
+		return nil, nil, fmt.Errorf("list statefulsets in %s: %w", env.nsName, err)
 	}
 	for i := range statefulsets.Items {
 		s := &statefulsets.Items[i]
@@ -513,6 +526,17 @@ func (r *PreviewCheckReconciler) resolveWorkloadImage(ctx context.Context, env *
 	}
 
 	sort.Strings(names)
+	return names, pods, nil
+}
+
+// resolveWorkloadImage picks the image the trivy check should judge when the
+// caller did not name one: the app's own container, preferring a workload and a
+// container named after the app.
+func (r *PreviewCheckReconciler) resolveWorkloadImage(ctx context.Context, env *checkEnv) (string, error) {
+	names, pods, err := r.listWorkloadPods(ctx, env)
+	if err != nil {
+		return "", err
+	}
 	if spec, found := pods[env.app]; found {
 		if img := containerImage(spec, env.app); img != "" {
 			return img, nil

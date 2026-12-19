@@ -241,72 +241,122 @@ func (h *PreviewHandler) acquireSourceSnapshot(ctx context.Context, c cnpgClone,
 
 	reuse := false
 	if warm {
-		existing := newVolumeSnapshot(c.sourceClusterNS, name, nil)
-		getErr := h.client.Get(ctx, types.NamespacedName{Namespace: c.sourceClusterNS, Name: name}, existing)
-		switch {
-		case getErr == nil:
-			ready, _, _ := unstructured.NestedBool(existing.Object, "status", "readyToUse")
-			age := time.Since(existing.GetCreationTimestamp().Time)
-			switch {
-			case warmSnapshotUsable(ready, age, c.warmMaxAge):
-				reuse = true
-				h.log.Info("reusing warm database snapshot", "name", name, "ageSeconds", int(age.Seconds()))
-			case age >= c.warmMaxAge:
-				// Past the freshness ceiling — replace it so migrations run against
-				// reasonably-current data. Deleting reclaims the old CSI snapshot
-				// (class deletionPolicy: Delete); recreate below under the same name.
-				// The Backup that produced it (if any) goes first: CNPG refuses a
-				// second Backup of the same name while the first still exists.
-				h.log.Info("warm snapshot stale, refreshing", "name", name, "ageSeconds", int(age.Seconds()))
-				if derr := h.deleteBackupAndWaitGone(ctx, c.sourceClusterNS, name); derr != nil {
-					return "", "", "", fmt.Errorf("refresh stale warm backup: %w", derr)
-				}
-				if derr := h.deleteSnapshotAndWaitGone(ctx, c.sourceClusterNS, name); derr != nil {
-					return "", "", "", fmt.Errorf("refresh stale warm snapshot: %w", derr)
-				}
-			default:
-				// Exists but not yet readyToUse and still within maxAge — a create
-				// is already in flight (a concurrent check). Fall through and wait
-				// on the existing object rather than fighting over it.
-				h.log.Info("warm snapshot exists but not ready yet, waiting", "name", name)
-			}
-		case errors.IsNotFound(getErr):
-			// Cold start — create below.
-		default:
-			return "", "", "", fmt.Errorf("get warm snapshot %s/%s: %w", c.sourceClusterNS, name, getErr)
+		reuse, err = h.checkWarmSnapshot(ctx, c, name)
+		if err != nil {
+			return "", "", "", err
 		}
 	}
 
 	if !reuse {
-		if warm && cold {
-			h.log.Info("taking warm snapshot as a cold backup of a standby", "name", name, "cluster", c.sourceCluster)
-			if err := h.ensureColdBackup(ctx, c.sourceClusterNS, name, c.sourceCluster, c.labels); err != nil {
-				return "", "", "", err
-			}
-		} else {
-			if warm {
-				h.log.Info("taking warm snapshot from the primary PVC", "name", name, "reason", coldReason)
-			}
-			snap := newVolumeSnapshot(c.sourceClusterNS, name, c.labels)
-			if err := unstructured.SetNestedMap(snap.Object, map[string]interface{}{
-				"volumeSnapshotClassName": c.snapshotClass,
-				"source":                  map[string]interface{}{"persistentVolumeClaimName": primaryPVC},
-			}, "spec"); err != nil {
-				return "", "", "", err
-			}
-			// A VolumeSnapshot's source is immutable, and concurrent checks may race to
-			// create the same warm snapshot: create-if-absent, tolerate AlreadyExists,
-			// then wait — never Update (which would reject the immutable spec).
-			if err := h.client.Create(ctx, snap); err != nil && !errors.IsAlreadyExists(err) {
-				return "", "", "", fmt.Errorf("create source VolumeSnapshot %s/%s: %w", c.sourceClusterNS, name, err)
-			}
+		var takeErr error
+		switch {
+		case warm && cold:
+			takeErr = h.takeColdSnapshot(ctx, c, name)
+		case warm:
+			h.log.Info("taking warm snapshot from the primary PVC", "name", name, "reason", coldReason)
+			takeErr = h.takePrimarySnapshot(ctx, c, name, primaryPVC)
+		default:
+			takeErr = h.takePrimarySnapshot(ctx, c, name, primaryPVC)
 		}
-		if err := h.waitForSnapshotReady(ctx, c.sourceClusterNS, name); err != nil {
-			return "", "", "", fmt.Errorf("source database snapshot not ready: %w", err)
+		if takeErr != nil {
+			return "", "", "", takeErr
 		}
 	}
 
-	// Read handle/driver/restoreSize from the (now-ready) snapshot's bound VSC.
+	snapshotHandle, driver, restoreSize, err = h.readSnapshotMetadata(ctx, c, name)
+	if err != nil {
+		return "", "", "", err
+	}
+	h.log.Info("source snapshot metadata", "handle", snapshotHandle, "driver", driver, "restoreSize", restoreSize, "warm", warm, "reused", reuse, "cold", warm && cold && !reuse)
+	return snapshotHandle, driver, restoreSize, nil
+}
+
+// checkWarmSnapshot inspects the warm snapshot: reports whether it can be reused,
+// and deletes it (and its Backup) when it is past warmMaxAge.
+func (h *PreviewHandler) checkWarmSnapshot(ctx context.Context, c cnpgClone, name string) (bool, error) {
+	existing := newVolumeSnapshot(c.sourceClusterNS, name, nil)
+	getErr := h.client.Get(ctx, types.NamespacedName{Namespace: c.sourceClusterNS, Name: name}, existing)
+	switch {
+	case getErr == nil:
+		ready, _, _ := unstructured.NestedBool(existing.Object, "status", "readyToUse")
+		age := time.Since(existing.GetCreationTimestamp().Time)
+		switch {
+		case warmSnapshotUsable(ready, age, c.warmMaxAge):
+			h.log.Info("reusing warm database snapshot", "name", name, "ageSeconds", int(age.Seconds()))
+			return true, nil
+		case age >= c.warmMaxAge:
+			// Past the freshness ceiling — replace it so migrations run against
+			// reasonably-current data. Deleting reclaims the old CSI snapshot
+			// (class deletionPolicy: Delete); recreate below under the same name.
+			// The Backup that produced it (if any) goes first: CNPG refuses a
+			// second Backup of the same name while the first still exists.
+			h.log.Info("warm snapshot stale, refreshing", "name", name, "ageSeconds", int(age.Seconds()))
+			if derr := h.deleteBackupAndWaitGone(ctx, c.sourceClusterNS, name); derr != nil {
+				return false, fmt.Errorf("refresh stale warm backup: %w", derr)
+			}
+			if derr := h.deleteSnapshotAndWaitGone(ctx, c.sourceClusterNS, name); derr != nil {
+				return false, fmt.Errorf("refresh stale warm snapshot: %w", derr)
+			}
+		default:
+			// Exists but not yet readyToUse and still within maxAge — a create
+			// is already in flight (a concurrent check). Fall through and wait
+			// on the existing object rather than fighting over it.
+			h.log.Info("warm snapshot exists but not ready yet, waiting", "name", name)
+		}
+	case errors.IsNotFound(getErr):
+		// Cold start — create below.
+	default:
+		return false, fmt.Errorf("get warm snapshot %s/%s: %w", c.sourceClusterNS, name, getErr)
+	}
+	return false, nil
+}
+
+// takeColdSnapshot takes the warm snapshot as a cold Backup of a standby and
+// waits for it to be ready.
+func (h *PreviewHandler) takeColdSnapshot(ctx context.Context, c cnpgClone, name string) error {
+	h.log.Info("taking warm snapshot as a cold backup of a standby", "name", name, "cluster", c.sourceCluster)
+	if err := h.ensureColdBackup(ctx, c.sourceClusterNS, name, c.sourceCluster, c.labels); err != nil {
+		return err
+	}
+	return h.waitSourceSnapshotReady(ctx, c, name)
+}
+
+// takePrimarySnapshot snapshots the primary PVC and waits for it to be ready.
+func (h *PreviewHandler) takePrimarySnapshot(ctx context.Context, c cnpgClone, name, primaryPVC string) error {
+	if err := h.createPrimarySnapshot(ctx, c, name, primaryPVC); err != nil {
+		return err
+	}
+	return h.waitSourceSnapshotReady(ctx, c, name)
+}
+
+func (h *PreviewHandler) waitSourceSnapshotReady(ctx context.Context, c cnpgClone, name string) error {
+	if err := h.waitForSnapshotReady(ctx, c.sourceClusterNS, name); err != nil {
+		return fmt.Errorf("source database snapshot not ready: %w", err)
+	}
+	return nil
+}
+
+// createPrimarySnapshot creates a raw VolumeSnapshot of the primary PVC.
+func (h *PreviewHandler) createPrimarySnapshot(ctx context.Context, c cnpgClone, name, primaryPVC string) error {
+	snap := newVolumeSnapshot(c.sourceClusterNS, name, c.labels)
+	if err := unstructured.SetNestedMap(snap.Object, map[string]interface{}{
+		"volumeSnapshotClassName": c.snapshotClass,
+		"source":                  map[string]interface{}{"persistentVolumeClaimName": primaryPVC},
+	}, "spec"); err != nil {
+		return err
+	}
+	// A VolumeSnapshot's source is immutable, and concurrent checks may race to
+	// create the same warm snapshot: create-if-absent, tolerate AlreadyExists,
+	// then wait — never Update (which would reject the immutable spec).
+	if err := h.client.Create(ctx, snap); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("create source VolumeSnapshot %s/%s: %w", c.sourceClusterNS, name, err)
+	}
+	return nil
+}
+
+// readSnapshotMetadata reads handle/driver/restoreSize from the (now-ready)
+// snapshot's bound VSC.
+func (h *PreviewHandler) readSnapshotMetadata(ctx context.Context, c cnpgClone, name string) (snapshotHandle, driver, restoreSize string, err error) {
 	snap := newVolumeSnapshot(c.sourceClusterNS, name, nil)
 	if err := h.client.Get(ctx, types.NamespacedName{Namespace: c.sourceClusterNS, Name: name}, snap); err != nil {
 		return "", "", "", fmt.Errorf("re-read source snapshot %s/%s: %w", c.sourceClusterNS, name, err)
@@ -329,7 +379,6 @@ func (h *PreviewHandler) acquireSourceSnapshot(ctx context.Context, c cnpgClone,
 	if restoreSize == "" {
 		restoreSize = "10Gi"
 	}
-	h.log.Info("source snapshot metadata", "handle", snapshotHandle, "driver", driver, "restoreSize", restoreSize, "warm", warm, "reused", reuse, "cold", warm && cold && !reuse)
 	return snapshotHandle, driver, restoreSize, nil
 }
 

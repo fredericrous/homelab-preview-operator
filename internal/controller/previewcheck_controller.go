@@ -350,16 +350,7 @@ func (r *PreviewCheckReconciler) checkGate(ctx context.Context, log logr.Logger,
 	if errors.IsNotFound(err) {
 		reason, detail = previewv1.ReasonKustomizationNotReady, fmt.Sprintf("Kustomization %s/%s not found", env.nsName, ksName)
 	} else {
-		settled, reason, detail, readyFalse = kustomizationSettled(ks, spec.Revision)
-		if readyFalse {
-			pc.Status.LastKustomizationFailure = kustomizationFailure(ks)
-		} else if !settled && env.pastDeadline {
-			if failure := latchedFailure(pc.Status.LastKustomizationFailure, ks, spec.Revision); failure != nil {
-				readyFalse = true
-				detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s (last seen %s; Ready is Unknown between retries)",
-					failure.Reason, failure.Message, failure.ObservedAt.UTC().Format(time.RFC3339))
-			}
-		}
+		settled, reason, detail, readyFalse = judgeKustomization(pc, ks, spec.Revision, env.pastDeadline)
 	}
 	if settled {
 		return ctrl.Result{}, false, nil
@@ -392,6 +383,22 @@ func (r *PreviewCheckReconciler) checkGate(ctx context.Context, log logr.Logger,
 	return res, true, uerr
 }
 
+// judgeKustomization runs kustomizationSettled and records or reuses the
+// latched failure of a Kustomization that is Ready=False.
+func judgeKustomization(pc *previewv1.PreviewCheck, ks *kustomizev1.Kustomization, revision string, pastDeadline bool) (settled bool, reason, detail string, readyFalse bool) {
+	settled, reason, detail, readyFalse = kustomizationSettled(ks, revision)
+	if readyFalse {
+		pc.Status.LastKustomizationFailure = kustomizationFailure(ks)
+	} else if !settled && pastDeadline {
+		if failure := latchedFailure(pc.Status.LastKustomizationFailure, ks, revision); failure != nil {
+			readyFalse = true
+			detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s (last seen %s; Ready is Unknown between retries)",
+				failure.Reason, failure.Message, failure.ObservedAt.UTC().Format(time.RFC3339))
+		}
+	}
+	return settled, reason, detail, readyFalse
+}
+
 // kustomizationSettled reports whether the preview Kustomization has finished
 // applying the revision under test.
 func kustomizationSettled(ks *kustomizev1.Kustomization, revision string) (settled bool, reason, detail string, readyFalse bool) {
@@ -410,31 +417,13 @@ func kustomizationSettled(ks *kustomizev1.Kustomization, revision string) (settl
 	// so a preview that keeps failing its health check reads "not observed"
 	// forever and could never be judged (homelab #1186, #1238). The status
 	// field is only the fallback for a condition without a generation.
-	if ready.ObservedGeneration == 0 {
-		if ks.Generation != ks.Status.ObservedGeneration {
-			return false, previewv1.ReasonKustomizationNotReady,
-				fmt.Sprintf("preview Kustomization generation %d not observed (at %d)", ks.Generation, ks.Status.ObservedGeneration), false
-		}
-	} else if ready.ObservedGeneration != ks.Generation {
-		return false, previewv1.ReasonKustomizationNotReady,
-			fmt.Sprintf("preview Kustomization Ready condition is stale (observed %d, want %d)", ready.ObservedGeneration, ks.Generation), false
+	if detail := readyConditionStale(ks, ready); detail != "" {
+		return false, previewv1.ReasonKustomizationNotReady, detail, false
 	}
 
 	switch {
 	case ready.Status == metav1.ConditionFalse:
-		detail := fmt.Sprintf("preview Kustomization is not Ready: %s: %s", ready.Reason, ready.Message)
-		// A failed verdict closes the PR. A source or dependency that is not
-		// there is not the PR's fault: inconclusive.
-		if ready.Reason == meta.DependencyNotReadyReason || ready.Reason == meta.ArtifactFailedReason {
-			return false, previewv1.ReasonKustomizationNotReady, detail + " (inconclusive, not the PR's fault)", false
-		}
-		// The generation names the spec, not the commit: a failure judges the
-		// PR only when Flux attempted the PR's own revision.
-		if revision != "" && !strings.HasSuffix(ks.Status.LastAttemptedRevision, revision) {
-			return false, previewv1.ReasonKustomizationNotReady,
-				fmt.Sprintf("%s; it attempted %q, not the requested revision %q (inconclusive)", detail, ks.Status.LastAttemptedRevision, revision), false
-		}
-		return false, previewv1.ReasonKustomizationNotReady, detail, true
+		return kustomizationReadyFalse(ks, ready, revision)
 	case ready.Status != metav1.ConditionTrue:
 		return false, previewv1.ReasonKustomizationNotReady, "preview Kustomization readiness is unknown", false
 	}
@@ -444,6 +433,36 @@ func kustomizationSettled(ks *kustomizev1.Kustomization, revision string) (settl
 			fmt.Sprintf("preview applied %q, which does not end with the requested revision %q", ks.Status.LastAppliedRevision, revision), false
 	}
 	return true, "", fmt.Sprintf("preview Kustomization applied %s", ks.Status.LastAppliedRevision), false
+}
+
+// readyConditionStale returns a non-empty detail when the Ready condition does
+// not judge the current generation.
+func readyConditionStale(ks *kustomizev1.Kustomization, ready *metav1.Condition) string {
+	if ready.ObservedGeneration == 0 {
+		if ks.Generation != ks.Status.ObservedGeneration {
+			return fmt.Sprintf("preview Kustomization generation %d not observed (at %d)", ks.Generation, ks.Status.ObservedGeneration)
+		}
+	} else if ready.ObservedGeneration != ks.Generation {
+		return fmt.Sprintf("preview Kustomization Ready condition is stale (observed %d, want %d)", ready.ObservedGeneration, ks.Generation)
+	}
+	return ""
+}
+
+// kustomizationReadyFalse judges a Ready=False condition at the current generation.
+func kustomizationReadyFalse(ks *kustomizev1.Kustomization, ready *metav1.Condition, revision string) (settled bool, reason, detail string, readyFalse bool) {
+	detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s", ready.Reason, ready.Message)
+	// A failed verdict closes the PR. A source or dependency that is not
+	// there is not the PR's fault: inconclusive.
+	if ready.Reason == meta.DependencyNotReadyReason || ready.Reason == meta.ArtifactFailedReason {
+		return false, previewv1.ReasonKustomizationNotReady, detail + " (inconclusive, not the PR's fault)", false
+	}
+	// The generation names the spec, not the commit: a failure judges the
+	// PR only when Flux attempted the PR's own revision.
+	if revision != "" && !strings.HasSuffix(ks.Status.LastAttemptedRevision, revision) {
+		return false, previewv1.ReasonKustomizationNotReady,
+			fmt.Sprintf("%s; it attempted %q, not the requested revision %q (inconclusive)", detail, ks.Status.LastAttemptedRevision, revision), false
+	}
+	return false, previewv1.ReasonKustomizationNotReady, detail, true
 }
 
 // kustomizationFailure records a Ready=False that kustomizationSettled judged
@@ -547,18 +566,7 @@ func (r *PreviewCheckReconciler) advanceCheck(ctx context.Context, log logr.Logg
 		return ctrl.Result{}, err
 	}
 
-	// The run deadline turns an unfinished check into a finished one. Which
-	// terminal CR phase that earns is the reason's business, not the deadline's.
-	if !step.phase.IsTerminal() && env.pastDeadline {
-		step.phase = previewv1.CheckFailed
-		switch step.reason {
-		case "", previewv1.ReasonRunning:
-			step.reason = previewv1.ReasonTimeout
-		case previewv1.ReasonScanPending:
-			step.reason = previewv1.ReasonScanMissing
-		}
-		step.message = strings.TrimSpace("run deadline reached: " + step.message)
-	}
+	applyRunDeadline(&step, env)
 
 	res := previewv1.PreviewCheckResult{
 		Name:      name,
@@ -578,41 +586,56 @@ func (r *PreviewCheckReconciler) advanceCheck(ctx context.Context, log logr.Logg
 		u.checkDone = &res
 	}
 
+	u.phase, u.reason, u.message, u.requeue = stepOutcome(pc, spec, env, name, step)
+
+	return r.publish(ctx, log, pc, u)
+}
+
+// applyRunDeadline turns an unfinished check into a finished one once the run
+// deadline has passed. Which terminal CR phase that earns is the reason's
+// business, not the deadline's.
+func applyRunDeadline(step *checkStep, env *checkEnv) {
+	if step.phase.IsTerminal() || !env.pastDeadline {
+		return
+	}
+	step.phase = previewv1.CheckFailed
+	switch step.reason {
+	case "", previewv1.ReasonRunning:
+		step.reason = previewv1.ReasonTimeout
+	case previewv1.ReasonScanPending:
+		step.reason = previewv1.ReasonScanMissing
+	}
+	step.message = strings.TrimSpace("run deadline reached: " + step.message)
+}
+
+// stepOutcome maps one evaluated check step to the CR-level status fields.
+func stepOutcome(pc *previewv1.PreviewCheck, spec previewv1.PreviewCheckSpec, env *checkEnv, name previewv1.PreviewCheckName, step checkStep) (phase previewv1.PreviewCheckPhase, reason, message string, requeue time.Duration) {
 	switch {
 	case step.phase == previewv1.CheckFailed:
-		u.phase = step.crPhase
-		if u.phase == "" {
-			u.phase = terminalPhaseFor(step.reason)
+		phase = step.crPhase
+		if phase == "" {
+			phase = terminalPhaseFor(step.reason)
 		}
-		u.reason = step.reason
-		u.message = fmt.Sprintf("%s check failed: %s", name, step.message)
+		return phase, step.reason, fmt.Sprintf("%s check failed: %s", name, step.message), 0
 
 	case step.phase.IsTerminal() && allChecksTerminal(pc, spec):
-		u.phase = previewv1.PreviewCheckPassed
-		u.reason = previewv1.ReasonAllChecksPassed
-		u.message = fmt.Sprintf("%d check(s) passed", len(pc.Status.Checks))
+		return previewv1.PreviewCheckPassed, previewv1.ReasonAllChecksPassed,
+			fmt.Sprintf("%d check(s) passed", len(pc.Status.Checks)), 0
 
 	case step.phase.IsTerminal():
 		// One check down, more to go: come straight back for the next one.
-		u.phase = previewv1.PreviewCheckRunning
-		u.reason = previewv1.ReasonRunning
-		u.message = fmt.Sprintf("%s check %s", name, strings.ToLower(string(step.phase)))
-		u.requeue = time.Second
-
-	default:
-		u.phase = previewv1.PreviewCheckRunning
-		u.reason = step.reason
-		if u.reason == "" {
-			u.reason = previewv1.ReasonRunning
-		}
-		u.message = fmt.Sprintf("%s check running: %s", name, step.message)
-		u.requeue = step.requeue
-		if u.requeue == 0 {
-			u.requeue = requeueLadder(env.elapsed)
-		}
+		return previewv1.PreviewCheckRunning, previewv1.ReasonRunning,
+			fmt.Sprintf("%s check %s", name, strings.ToLower(string(step.phase))), time.Second
 	}
-
-	return r.publish(ctx, log, pc, u)
+	reason = step.reason
+	if reason == "" {
+		reason = previewv1.ReasonRunning
+	}
+	requeue = step.requeue
+	if requeue == 0 {
+		requeue = requeueLadder(env.elapsed)
+	}
+	return previewv1.PreviewCheckRunning, reason, fmt.Sprintf("%s check running: %s", name, step.message), requeue
 }
 
 // teardown deletes the check Jobs this CR created.

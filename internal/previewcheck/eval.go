@@ -345,34 +345,18 @@ func JobOutcome(job *batchv1.Job) (phase JobPhase, reason, message string) {
 // and then call a perfectly good change bad.
 func EvaluateWorkloadReadiness(deployments []appsv1.Deployment, statefulsets []appsv1.StatefulSet) (ready bool, detail string) {
 	var pending []string
-	total := 0
+	total := len(deployments) + len(statefulsets)
 
 	for i := range deployments {
 		d := &deployments[i]
-		total++
-		want := int32(1)
-		if d.Spec.Replicas != nil {
-			want = *d.Spec.Replicas
-		}
-		if want == 0 {
-			continue
-		}
-		if d.Status.ReadyReplicas < want || d.Status.ObservedGeneration < d.Generation {
-			pending = append(pending, fmt.Sprintf("deployment/%s %d/%d", d.Name, d.Status.ReadyReplicas, want))
+		if p := pendingWorkload("deployment", d.Name, d.Spec.Replicas, d.Status.ReadyReplicas, d.Status.ObservedGeneration, d.Generation); p != "" {
+			pending = append(pending, p)
 		}
 	}
 	for i := range statefulsets {
 		s := &statefulsets[i]
-		total++
-		want := int32(1)
-		if s.Spec.Replicas != nil {
-			want = *s.Spec.Replicas
-		}
-		if want == 0 {
-			continue
-		}
-		if s.Status.ReadyReplicas < want || s.Status.ObservedGeneration < s.Generation {
-			pending = append(pending, fmt.Sprintf("statefulset/%s %d/%d", s.Name, s.Status.ReadyReplicas, want))
+		if p := pendingWorkload("statefulset", s.Name, s.Spec.Replicas, s.Status.ReadyReplicas, s.Status.ObservedGeneration, s.Generation); p != "" {
+			pending = append(pending, p)
 		}
 	}
 
@@ -386,6 +370,22 @@ func EvaluateWorkloadReadiness(deployments []appsv1.Deployment, statefulsets []a
 		return false, strings.Join(pending, ", ")
 	}
 	return true, fmt.Sprintf("%d workload(s) available", total)
+}
+
+// pendingWorkload describes a workload that is not yet available, or returns
+// "" when it is (replicas: 0 counts as available).
+func pendingWorkload(kind, name string, replicas *int32, ready int32, observedGen, gen int64) string {
+	want := int32(1)
+	if replicas != nil {
+		want = *replicas
+	}
+	if want == 0 {
+		return ""
+	}
+	if ready < want || observedGen < gen {
+		return fmt.Sprintf("%s/%s %d/%d", kind, name, ready, want)
+	}
+	return ""
 }
 
 // CheckID returns a stable, DNS-safe 12-character id derived from a CR UID.
