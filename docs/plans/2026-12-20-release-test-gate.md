@@ -27,9 +27,10 @@ No change to the tests themselves.
 ## Verification
 
 1. input: `make -s envtest-assets` in this worktree → expected: the 1.29.0 envtest path → actual: `bin/k8s/1.29.0-darwin-amd64` under this worktree.
-2. input: `go test ./...` with `KUBEBUILDER_ASSETS` from that target (authelia-oidc-operator) → expected: envtest suites run and pass → actual: all packages `ok`.
+2. input: `KUBEBUILDER_ASSETS="$(make -s envtest-assets)" go test ./...` in this worktree → expected: the envtest suite runs and passes → actual: `internal/controller` ok in 15.2s (the envtest suite ran, not skipped), `cmd`, `internal/*` ok.
+3. input: `make test` (the release step, no `|| true`) → expected: non-zero exit when a spec fails → actual (authelia-oidc-operator, same Makefile target in all four): exit 1, `make: *** [test] Error 1`, after the Ginkgo spec "Should reconcile on updates" failed (3 passed, 1 failed). A rerun of `go test ./...` passed, so that spec is flaky; the ticket report lists it as a leftover.
 
-Out of this plan: the PR's own CI run, which is a check on the PR, not a row here. main.yml and pr.yml read the pin through the same target.
+Not a row: the PR's own CI run. main.yml and pr.yml read the pin through the same target.
 
 ## Code review
 
