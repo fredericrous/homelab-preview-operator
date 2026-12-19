@@ -248,8 +248,18 @@ func (h *PreviewHandler) acquireSourceSnapshot(ctx context.Context, c cnpgClone,
 	}
 
 	if !reuse {
-		if err := h.createSourceSnapshot(ctx, c, name, primaryPVC, warm, cold, coldReason); err != nil {
-			return "", "", "", err
+		var takeErr error
+		switch {
+		case warm && cold:
+			takeErr = h.takeColdSnapshot(ctx, c, name)
+		case warm:
+			h.log.Info("taking warm snapshot from the primary PVC", "name", name, "reason", coldReason)
+			takeErr = h.takePrimarySnapshot(ctx, c, name, primaryPVC)
+		default:
+			takeErr = h.takePrimarySnapshot(ctx, c, name, primaryPVC)
+		}
+		if takeErr != nil {
+			return "", "", "", takeErr
 		}
 	}
 
@@ -301,34 +311,45 @@ func (h *PreviewHandler) checkWarmSnapshot(ctx context.Context, c cnpgClone, nam
 	return false, nil
 }
 
-// createSourceSnapshot creates the source snapshot (cold Backup or raw
-// VolumeSnapshot of the primary PVC) and waits for it to be ready.
-func (h *PreviewHandler) createSourceSnapshot(ctx context.Context, c cnpgClone, name, primaryPVC string, warm, cold bool, coldReason string) error {
-	if warm && cold {
-		h.log.Info("taking warm snapshot as a cold backup of a standby", "name", name, "cluster", c.sourceCluster)
-		if err := h.ensureColdBackup(ctx, c.sourceClusterNS, name, c.sourceCluster, c.labels); err != nil {
-			return err
-		}
-	} else {
-		if warm {
-			h.log.Info("taking warm snapshot from the primary PVC", "name", name, "reason", coldReason)
-		}
-		snap := newVolumeSnapshot(c.sourceClusterNS, name, c.labels)
-		if err := unstructured.SetNestedMap(snap.Object, map[string]interface{}{
-			"volumeSnapshotClassName": c.snapshotClass,
-			"source":                  map[string]interface{}{"persistentVolumeClaimName": primaryPVC},
-		}, "spec"); err != nil {
-			return err
-		}
-		// A VolumeSnapshot's source is immutable, and concurrent checks may race to
-		// create the same warm snapshot: create-if-absent, tolerate AlreadyExists,
-		// then wait — never Update (which would reject the immutable spec).
-		if err := h.client.Create(ctx, snap); err != nil && !errors.IsAlreadyExists(err) {
-			return fmt.Errorf("create source VolumeSnapshot %s/%s: %w", c.sourceClusterNS, name, err)
-		}
+// takeColdSnapshot takes the warm snapshot as a cold Backup of a standby and
+// waits for it to be ready.
+func (h *PreviewHandler) takeColdSnapshot(ctx context.Context, c cnpgClone, name string) error {
+	h.log.Info("taking warm snapshot as a cold backup of a standby", "name", name, "cluster", c.sourceCluster)
+	if err := h.ensureColdBackup(ctx, c.sourceClusterNS, name, c.sourceCluster, c.labels); err != nil {
+		return err
 	}
+	return h.waitSourceSnapshotReady(ctx, c, name)
+}
+
+// takePrimarySnapshot snapshots the primary PVC and waits for it to be ready.
+func (h *PreviewHandler) takePrimarySnapshot(ctx context.Context, c cnpgClone, name, primaryPVC string) error {
+	if err := h.createPrimarySnapshot(ctx, c, name, primaryPVC); err != nil {
+		return err
+	}
+	return h.waitSourceSnapshotReady(ctx, c, name)
+}
+
+func (h *PreviewHandler) waitSourceSnapshotReady(ctx context.Context, c cnpgClone, name string) error {
 	if err := h.waitForSnapshotReady(ctx, c.sourceClusterNS, name); err != nil {
 		return fmt.Errorf("source database snapshot not ready: %w", err)
+	}
+	return nil
+}
+
+// createPrimarySnapshot creates a raw VolumeSnapshot of the primary PVC.
+func (h *PreviewHandler) createPrimarySnapshot(ctx context.Context, c cnpgClone, name, primaryPVC string) error {
+	snap := newVolumeSnapshot(c.sourceClusterNS, name, c.labels)
+	if err := unstructured.SetNestedMap(snap.Object, map[string]interface{}{
+		"volumeSnapshotClassName": c.snapshotClass,
+		"source":                  map[string]interface{}{"persistentVolumeClaimName": primaryPVC},
+	}, "spec"); err != nil {
+		return err
+	}
+	// A VolumeSnapshot's source is immutable, and concurrent checks may race to
+	// create the same warm snapshot: create-if-absent, tolerate AlreadyExists,
+	// then wait — never Update (which would reject the immutable spec).
+	if err := h.client.Create(ctx, snap); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("create source VolumeSnapshot %s/%s: %w", c.sourceClusterNS, name, err)
 	}
 	return nil
 }
