@@ -18,7 +18,7 @@ Makefile's `ENVTEST_K8S_VERSION`.
 1. Makefile: target `envtest-assets` prints the setup-envtest path.
 2. release.yml: the test step is `make test` (the full suite), no `|| true`,
    no hard-coded assets path or version.
-3. pr.yml: `KUBEBUILDER_ASSETS` comes from `make -s envtest-assets`.
+3. pr.yml and main.yml: `KUBEBUILDER_ASSETS` comes from `make -s envtest-assets` (assigned first, so a failure stops the step).
 
 ## Non-goals
 
@@ -26,7 +26,10 @@ No change to the tests themselves.
 
 ## Verification
 
-`make -s envtest-assets` prints the 1.29.0 path; `go test ./...` with it passes; CI on the PR runs pr.yml's changed step.
+1. input: `make -s envtest-assets` in this worktree → expected: the 1.29.0 envtest path → actual: `bin/k8s/1.29.0-darwin-amd64` under this worktree.
+2. input: `go test ./...` with `KUBEBUILDER_ASSETS` from that target (authelia-oidc-operator) → expected: envtest suites run and pass → actual: all packages `ok`.
+
+Out of this plan: the PR's own CI run, which is a check on the PR, not a row here. main.yml and pr.yml read the pin through the same target.
 
 ## Code review
 
