@@ -1,6 +1,6 @@
 ---
 phases: [1]
-status: active
+status: done
 branch: prog/follow-ups/t113-oidc-helper-empty-env-name
 repos: [homelab-preview-operator]
 adrs: []
@@ -14,7 +14,7 @@ plan-id: p-01MA6KFS8SHCG8KJ4H6Y9W6X5X
 👉 **Decide:** none — approve if an unset OIDC mapping leaving every env patch untouched is the right bet.
 📍 homelab-preview-operator · 1 phase · next: Phase 1 (early return and test). Panel: backend, lang:go, tui, unix (all sonnet).
 **Changed by review:** Verification names the input and expected result; the Phase 1 copy-before-return reason is stated; the test also pins `Value == "x"`.
-**Verdicts:** round 1: 1 approve-with-changes, 3 approve; round 2: 4 approve; 1 optional test-name finding left out; words 252 → 294 (×1.17); remove 0, merge 0.
+**Verdicts:** round 1: 1 approve-with-changes, 3 approve; round 2: 4 approve (backend re-run on the final body); 1 optional test-name finding left out; words 252 → 329 (×1.31); remove 0, merge 0.
 **Full reviews:** kept in the panel ledger; each seat's round-2 verdict is `approve`.
 
 
@@ -29,7 +29,7 @@ early on an empty `envName`, so an unset mapping leaves the patches untouched.
 
 ## Phases
 
-- [ ] Phase 1 — early return on an empty `envName`.
+- [x] Phase 1 — early return on an empty `envName`.
   `internal/controller/kustomization_patches.go`: in `withOIDCSecretRef`, after
   the copy (so the caller still gets a fresh slice, never an alias of its input),
   `if envName == "" { return out }`.
@@ -48,9 +48,9 @@ a separate ticket.
 
 ## Verification
 
-- `go test ./internal/controller/...` green, including the changed subtest.
-- The changed subtest: input `[{Name:"",Value:"x"},{Name:"DB_HOST",Value:"db"}]` with envName `""` and prNumber `"42"`; expected both entries have `ValueFrom == nil` and the unnamed entry keeps `Value == "x"`. On the pre-change code `got[0].ValueFrom` is non-nil, so the subtest fails there and pins the new behaviour.
-- `go vet ./...` clean. CI's lint runs on push.
+- Observed on the new tree (68b9714): `go test ./internal/controller/` ran `ok` (13.5 s), and `TestWithOIDCSecretRef/empty_envName_leaves_an_unnamed_entry_alone` passed.
+- The changed subtest: input `[{Name:"",Value:"x"},{Name:"DB_HOST",Value:"db"}]` with envName `""` and prNumber `"42"`; expected both entries have `ValueFrom == nil` and the unnamed entry keeps `Value == "x"`. Observed on the pre-change code (9c427f8, with the new test file): `kustomization_patches_test.go:444: unnamed entry changed: {Name: Value:x ValueFrom:…preview-oidc-client-secret-42…}`, so the subtest fails there and pins the new behaviour.
+- `go vet` ran in the pre-commit gate of 68b9714 and passed with the other 28 checks. Lint is not run locally; CI runs it on push.
 
 ## Code review
 - homelab-preview-operator: backend, lang:go (unix, tui left out: no command-line or output change)
@@ -63,4 +63,11 @@ a separate ticket.
 - plan-review-unix: round 1 approve; round 2 approve.
 - Codex: not installed in this session.
 
-<!-- panel: repos=homelab-preview-operator adds=lang:go reviewers=backend,lang:go,tui,unix body-sha=19b460177843 -->
+## Implementation review
+
+- implementation-review (opus): approve-with-changes; fixed: observed results replace predicted ones, Phase 1 ticked, status done; ~67k tokens, 73 s.
+- code-review-backend (sonnet): approve; doc-comment wording left as is, deliberate: the comment is not false; ~45k tokens, 37 s.
+- code-review-language (go, sonnet): approve; `""` as the no-mapping sentinel kept, deliberate: a later ticket may move the check to the caller; ~39k tokens, 8 s.
+
+<!-- panel: repos=homelab-preview-operator adds=lang:go reviewers=backend,lang:go,tui,unix body-sha=00557e756f1b -->
+
