@@ -517,6 +517,9 @@ func plainAppPatches(appName, prNumber, namespace, previewDomain string, config 
 func withOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) []EnvPatch {
 	out := make([]EnvPatch, len(envPatches))
 	copy(out, envPatches)
+	if envName == "" {
+		return out
+	}
 	for i := range out {
 		if out[i].Name == envName {
 			out[i].ValueFrom = &corev1.EnvVarSource{
