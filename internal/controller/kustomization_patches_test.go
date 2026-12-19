@@ -437,13 +437,13 @@ func TestWithOIDCSecretRef(t *testing.T) {
 		}
 	})
 
-	// Records the behaviour kept from the two removed loops; it is not a requirement.
-	t.Run("empty envName matches an unnamed entry only", func(t *testing.T) {
+	// An unset OIDCClientSecret passes an empty envName: nothing is rewritten, even an unnamed entry.
+	t.Run("empty envName leaves an unnamed entry alone", func(t *testing.T) {
 		got := withOIDCSecretRef([]EnvPatch{{Name: "", Value: "x"}, {Name: "DB_HOST", Value: "db"}}, "", "42")
-		if got[0].ValueFrom == nil || got[0].ValueFrom.SecretKeyRef.Name != "preview-oidc-client-secret-42" {
-			t.Errorf("unnamed entry not rewritten: %+v", got[0])
+		if got[0].ValueFrom != nil || got[0].Value != "x" {
+			t.Errorf("unnamed entry changed: %+v", got[0])
 		}
-		if got[1].ValueFrom != nil {
+		if got[1].ValueFrom != nil || got[1].Value != "db" {
 			t.Errorf("DB_HOST changed: %+v", got[1])
 		}
 	})
