@@ -1363,7 +1363,7 @@ func (h *PreviewHandler) TeardownSnapshots(ctx context.Context, appName, prNumbe
 	}
 	var prodNS corev1.Namespace
 	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err != nil {
-		return nil
+		return nil //nolint:nilerr // no production namespace to read the cluster annotation from: nothing more to tear down
 	}
 	if prodNS.Annotations["postgres.cnpg.io/cluster-name"] == "" {
 		return nil
