@@ -1,15 +1,32 @@
 ---
 status: active
-canonical: decisions:docs/plans/2026-12-19-operators-release-test-gate.md
 branch: fix/release-test-gate
 ticket: decisions:follow-ups/f278-operators-release-yml-test-step
+repos: [homelab-preview-operator]
 phases: [1]
 ---
-# The release test step gates the release (pointer)
+# The release test step gates the release
 
-This repository's slice of the canonical plan: release.yml runs `make test`
-without `|| true`, the dead `KUBEBUILDER_ASSETS` is gone, pr.yml reads the
-envtest version through `make envtest-assets` (the Makefile's one pin).
+## Goal
+
+A failing test fails the release before the image is built; the dead
+`KUBEBUILDER_ASSETS` is gone; the envtest version is pinned once, in the
+Makefile's `ENVTEST_K8S_VERSION`.
+
+## Steps
+
+1. Makefile: target `envtest-assets` prints the setup-envtest path.
+2. release.yml: the test step is `make test` (the full suite), no `|| true`,
+   no hard-coded assets path or version.
+3. pr.yml: `KUBEBUILDER_ASSETS` comes from `make -s envtest-assets`.
+
+## Non-goals
+
+No change to the tests themselves.
+
+## Verification
+
+`make -s envtest-assets` prints the 1.29.0 path; `go test ./...` with it passes; CI on the PR runs pr.yml's changed step.
 
 ## Code review
 
