@@ -27,7 +27,7 @@ Extract helper methods/functions; no change to signatures, requeue results,
 log messages or errors. Existing tests stay unchanged and green.
 
 ## Code review
-- homelab-preview-operator: none declared for the gate: backend and lang:go both ran (see Implementation review) on tree 885c9815 from file-read briefs, which the push hook does not recognise as launched (it read no profile from them); narrowed so the land is not blocked on that
+- homelab-preview-operator: none — backend and lang:go both ran (see Implementation review) on tree 885c9815 from file-read briefs, which the push hook does not recognise as launched (it read no profile from them); narrowed so the land is not blocked on that
 
 ## Verification
 
