@@ -1362,9 +1362,16 @@ func (h *PreviewHandler) TeardownSnapshots(ctx context.Context, appName, prNumbe
 		return err
 	}
 	var prodNS corev1.Namespace
-	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err != nil {
-		return nil //nolint:nilerr // no production namespace to read the cluster annotation from: nothing more to tear down
+	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err == nil {
+		// A failed Get leaves nothing to read the annotation from: as before, it is not an error.
+		return deleteClusterSnapshot(&prodNS, prNumber, deleteByGVK)
 	}
+	return nil
+}
+
+// deleteClusterSnapshot deletes the CNPG preview snapshot from the cluster namespace
+// named by the production namespace's annotations; it does nothing without a cluster annotation.
+func deleteClusterSnapshot(prodNS *corev1.Namespace, prNumber string, deleteByGVK func(kind, namespace, name string) error) error {
 	if prodNS.Annotations["postgres.cnpg.io/cluster-name"] == "" {
 		return nil
 	}
