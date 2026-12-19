@@ -67,7 +67,12 @@ func (t *PodLogTailer) TailJobLogs(ctx context.Context, namespace, jobName strin
 	if len(containers) <= 1 {
 		return t.readContainer(ctx, namespace, pod.Name, "", maxBytes)
 	}
+	return t.readContainers(ctx, namespace, pod.Name, containers, maxBytes)
+}
 
+// readContainers reads each container's tail and concatenates them under
+// `--- <container> ---` headers.
+func (t *PodLogTailer) readContainers(ctx context.Context, namespace, podName string, containers []string, maxBytes int64) (string, error) {
 	per := maxBytes / int64(len(containers))
 	if per < 512 {
 		per = 512
@@ -75,7 +80,7 @@ func (t *PodLogTailer) TailJobLogs(ctx context.Context, namespace, jobName strin
 	var out strings.Builder
 	var firstErr error
 	for _, name := range containers {
-		text, err := t.readContainer(ctx, namespace, pod.Name, name, per)
+		text, err := t.readContainer(ctx, namespace, podName, name, per)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err

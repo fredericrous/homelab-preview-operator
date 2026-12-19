@@ -251,42 +251,12 @@ func (r *MigrationCheckReconciler) checkReady(ctx context.Context, log logr.Logg
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 
-	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"})
-	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName}, cluster); err != nil {
-		if errors.IsNotFound(err) {
-			return notReady("cluster not found")
-		}
+	cluster, user, pass, state, err := r.fetchCloneCredentials(ctx, cloneNS, clusterName)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if settled, state := cnpgClusterSettled(cluster); !settled {
+	if state != "" {
 		return notReady(state)
-	}
-
-	// -rw endpoints ready == primary accepting connections.
-	eps := &corev1.Endpoints{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName + "-rw"}, eps); err != nil {
-		if errors.IsNotFound(err) {
-			return notReady("-rw endpoints not found")
-		}
-		return ctrl.Result{}, err
-	}
-	if !endpointsReady(eps) {
-		return notReady("-rw endpoints not ready")
-	}
-
-	// Superuser secret (CNPG creates <cluster>-superuser with enableSuperuserAccess).
-	suSecret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName + "-superuser"}, suSecret); err != nil {
-		if errors.IsNotFound(err) {
-			return notReady("superuser secret not found")
-		}
-		return ctrl.Result{}, err
-	}
-	user := string(suSecret.Data["username"])
-	pass := string(suSecret.Data["password"])
-	if user == "" || pass == "" {
-		return notReady("superuser secret empty")
 	}
 
 	dbName := mc.Spec.DatabaseName
@@ -295,6 +265,55 @@ func (r *MigrationCheckReconciler) checkReady(ctx context.Context, log logr.Logg
 	}
 	dsn := buildDatabaseURL(user, pass, fmt.Sprintf("%s-rw.%s.svc.cluster.local", clusterName, cloneNS), dbName)
 
+	return r.publishCloneReady(ctx, log, mc, cluster, dsn)
+}
+
+// fetchCloneCredentials reads the clone cluster, its -rw endpoints and the
+// superuser secret. A non-empty state means the clone is not ready yet.
+func (r *MigrationCheckReconciler) fetchCloneCredentials(ctx context.Context, cloneNS, clusterName string) (cluster *unstructured.Unstructured, user, pass, state string, err error) {
+	cluster = &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"})
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName}, cluster); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, "", "", "cluster not found", nil
+		}
+		return nil, "", "", "", err
+	}
+	if settled, st := cnpgClusterSettled(cluster); !settled {
+		return nil, "", "", st, nil
+	}
+
+	// -rw endpoints ready == primary accepting connections.
+	eps := &corev1.Endpoints{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName + "-rw"}, eps); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, "", "", "-rw endpoints not found", nil
+		}
+		return nil, "", "", "", err
+	}
+	if !endpointsReady(eps) {
+		return nil, "", "", "-rw endpoints not ready", nil
+	}
+
+	// Superuser secret (CNPG creates <cluster>-superuser with enableSuperuserAccess).
+	suSecret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName + "-superuser"}, suSecret); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, "", "", "superuser secret not found", nil
+		}
+		return nil, "", "", "", err
+	}
+	user = string(suSecret.Data["username"])
+	pass = string(suSecret.Data["password"])
+	if user == "" || pass == "" {
+		return nil, "", "", "superuser secret empty", nil
+	}
+	return cluster, user, pass, "", nil
+}
+
+// publishCloneReady publishes the DATABASE_URL Secret and moves to Ready.
+func (r *MigrationCheckReconciler) publishCloneReady(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck, cluster *unstructured.Unstructured, dsn string) (ctrl.Result, error) {
+	cloneNS := mc.Status.CloneNamespace
 	// Publish the result Secret in the CR's namespace (runner-readable). Owner-ref
 	// for auto-GC, plus explicit teardown (#5).
 	secretName := mc.Name + "-db"
@@ -396,20 +415,29 @@ func (r *MigrationCheckReconciler) checkProbe(ctx context.Context, log logr.Logg
 		return r.finish(ctx, log, mc, previewv1.MigrationCheckPassed, previewv1.MigrationReasonProbePassed,
 			joinDetail(fmt.Sprintf("%s answered %s against the prod-data clone", mc.Spec.Probe.Image, probePath(mc)), tail))
 	case previewcheck.JobFailed:
-		tail := r.tailProbe(ctx, log, mc.Namespace, name)
-		if why, detail := r.probeWaitingFailure(ctx, mc.Namespace, name); why != "" {
-			// The pod never got to run the app: an artifact or configuration
-			// miss, published as never-judged.
-			return r.finish(ctx, log, mc, previewv1.MigrationCheckExpired, why, joinDetail("probe pod never started: "+detail, tail))
-		}
-		head := fmt.Sprintf("%s did not answer %s against the prod-data clone", mc.Spec.Probe.Image, probePath(mc))
-		if reason != "" {
-			head += fmt.Sprintf(" (%s: %s)", reason, message)
-		}
-		return r.finish(ctx, log, mc, previewv1.MigrationCheckFailed, previewv1.MigrationReasonProbeFailed, joinDetail(head, tail))
+		return r.finishProbeFailed(ctx, log, mc, name, reason, message)
 	}
 
-	// Still running.
+	return r.checkProbeRunning(ctx, log, mc, name)
+}
+
+// finishProbeFailed publishes the verdict of a failed probe Job.
+func (r *MigrationCheckReconciler) finishProbeFailed(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck, name, reason, message string) (ctrl.Result, error) {
+	tail := r.tailProbe(ctx, log, mc.Namespace, name)
+	if why, detail := r.probeWaitingFailure(ctx, mc.Namespace, name); why != "" {
+		// The pod never got to run the app: an artifact or configuration
+		// miss, published as never-judged.
+		return r.finish(ctx, log, mc, previewv1.MigrationCheckExpired, why, joinDetail("probe pod never started: "+detail, tail))
+	}
+	head := fmt.Sprintf("%s did not answer %s against the prod-data clone", mc.Spec.Probe.Image, probePath(mc))
+	if reason != "" {
+		head += fmt.Sprintf(" (%s: %s)", reason, message)
+	}
+	return r.finish(ctx, log, mc, previewv1.MigrationCheckFailed, previewv1.MigrationReasonProbeFailed, joinDetail(head, tail))
+}
+
+// checkProbeRunning handles a probe Job that has not yet reached a verdict.
+func (r *MigrationCheckReconciler) checkProbeRunning(ctx context.Context, log logr.Logger, mc *previewv1.MigrationCheck, name string) (ctrl.Result, error) {
 	if why, detail := r.probeWaitingFailure(ctx, mc.Namespace, name); why != "" {
 		if r.probeDeadlinePassed(mc) {
 			return r.finish(ctx, log, mc, previewv1.MigrationCheckExpired, why, "probe pod never started: "+detail)

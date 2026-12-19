@@ -71,28 +71,14 @@ func (h *PreviewHandler) Process(ctx context.Context, ks *kustomizev1.Kustomizat
 		return fmt.Errorf("failed to setup database: %w", err)
 	}
 
-	// 4. Setup Redis if needed
-	if config.Spec.Redis != nil && config.Spec.Redis.Enabled {
-		if err := h.setupRedis(ctx, namespace); err != nil {
-			return fmt.Errorf("failed to setup Redis: %w", err)
-		}
-	}
-
-	// 5. Setup S3 proxy if needed
-	if config.Spec.Storage != nil && config.Spec.Storage.Enabled {
-		if err := h.setupS3Proxy(ctx, namespace, config.Spec.Storage.Bucket, prNumber); err != nil {
-			return fmt.Errorf("failed to setup S3 proxy: %w", err)
-		}
+	// 4-5. Setup Redis and S3 proxy if needed
+	if err := h.setupRedisAndStorage(ctx, namespace, prNumber, config); err != nil {
+		return err
 	}
 
 	// 6. Setup config volume clone with URL rewriting
-	if config.Spec.ConfigVolume != nil {
-		if config.Spec.ConfigVolume.Mode == v1.ConfigVolumeModeNFS {
-			return fmt.Errorf("mode: nfs is supported by the Kustomization flow only")
-		}
-		if err := h.setupConfigVolume(ctx, namespace, appName, prNumber, config); err != nil {
-			return fmt.Errorf("failed to setup config volume: %w", err)
-		}
+	if err := h.processConfigVolume(ctx, namespace, appName, prNumber, config); err != nil {
+		return err
 	}
 
 	// 7. Patch deployment/helmrelease with correct env vars
@@ -100,6 +86,35 @@ func (h *PreviewHandler) Process(ctx context.Context, ks *kustomizev1.Kustomizat
 		return fmt.Errorf("failed to patch workload: %w", err)
 	}
 
+	return nil
+}
+
+// setupRedisAndStorage sets up Redis and the S3 proxy when enabled in the config.
+func (h *PreviewHandler) setupRedisAndStorage(ctx context.Context, namespace, prNumber string, config *v1.PreviewConfig) error {
+	if config.Spec.Redis != nil && config.Spec.Redis.Enabled {
+		if err := h.setupRedis(ctx, namespace); err != nil {
+			return fmt.Errorf("failed to setup Redis: %w", err)
+		}
+	}
+	if config.Spec.Storage != nil && config.Spec.Storage.Enabled {
+		if err := h.setupS3Proxy(ctx, namespace, config.Spec.Storage.Bucket, prNumber); err != nil {
+			return fmt.Errorf("failed to setup S3 proxy: %w", err)
+		}
+	}
+	return nil
+}
+
+// processConfigVolume sets up the config volume clone for the Process flow.
+func (h *PreviewHandler) processConfigVolume(ctx context.Context, namespace, appName, prNumber string, config *v1.PreviewConfig) error {
+	if config.Spec.ConfigVolume == nil {
+		return nil
+	}
+	if config.Spec.ConfigVolume.Mode == v1.ConfigVolumeModeNFS {
+		return fmt.Errorf("mode: nfs is supported by the Kustomization flow only")
+	}
+	if err := h.setupConfigVolume(ctx, namespace, appName, prNumber, config); err != nil {
+		return fmt.Errorf("failed to setup config volume: %w", err)
+	}
 	return nil
 }
 
@@ -189,18 +204,9 @@ func (h *PreviewHandler) CreateInfrastructure(ctx context.Context, ks *kustomize
 		return fmt.Errorf("failed to setup database: %w", err)
 	}
 
-	// Setup Redis if needed
-	if config.Spec.Redis != nil && config.Spec.Redis.Enabled {
-		if err := h.setupRedis(ctx, namespace); err != nil {
-			return fmt.Errorf("failed to setup Redis: %w", err)
-		}
-	}
-
-	// Setup S3 proxy if needed
-	if config.Spec.Storage != nil && config.Spec.Storage.Enabled {
-		if err := h.setupS3Proxy(ctx, namespace, config.Spec.Storage.Bucket, prNumber); err != nil {
-			return fmt.Errorf("failed to setup S3 proxy: %w", err)
-		}
+	// Setup Redis and S3 proxy if needed
+	if err := h.setupRedisAndStorage(ctx, namespace, prNumber, config); err != nil {
+		return err
 	}
 
 	// Setup config volume clone with URL rewriting
@@ -563,6 +569,7 @@ func (h *PreviewHandler) setupRedis(ctx context.Context, namespace string) error
 }
 
 // setupS3Proxy creates an S3 proxy deployment for storage isolation
+// holds-until: 2027-03-19 — length predates t112; this ticket splits for cognitive complexity only
 func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, prNumber string) error {
 	// Create PVC for local storage
 	pvc := &corev1.PersistentVolumeClaim{
@@ -853,11 +860,35 @@ type EnvPatch struct {
 	ValueFrom *corev1.EnvVarSource
 }
 
+// secretEnvPatch builds an EnvPatch sourced from a Secret key.
+func secretEnvPatch(name, secretName, key string) EnvPatch {
+	return EnvPatch{
+		Name: name,
+		ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
+				Key:                  key,
+			},
+		},
+	}
+}
+
 // buildEnvPatches builds the list of env var patches based on config
 func (h *PreviewHandler) buildEnvPatches(namespace, appName, prNumber string, config *v1.PreviewConfig) []EnvPatch {
 	mapping := config.Spec.EnvMapping
 	var patches []EnvPatch
 
+	patches = append(patches, h.appAndOIDCEnvPatches(appName, prNumber, mapping)...)
+	patches = append(patches, databaseEnvPatches(namespace, appName, prNumber, mapping)...)
+	patches = append(patches, redisEnvPatches(namespace, mapping)...)
+	patches = append(patches, s3EnvPatches(namespace, appName, mapping)...)
+	patches = append(patches, extraEnvPatches(namespace, appName, prNumber, mapping)...)
+
+	return patches
+}
+
+func (h *PreviewHandler) appAndOIDCEnvPatches(appName, prNumber string, mapping *v1.EnvMapping) []EnvPatch {
+	var patches []EnvPatch
 	// App URL
 	if mapping.AppURL != "" {
 		patches = append(patches, EnvPatch{
@@ -874,18 +905,14 @@ func (h *PreviewHandler) buildEnvPatches(namespace, appName, prNumber string, co
 		})
 	}
 	if mapping.OIDCClientSecret != "" {
-		patches = append(patches, EnvPatch{
-			Name: mapping.OIDCClientSecret,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "preview-oidc-client-secret"},
-					Key:                  "client_secret",
-				},
-			},
-		})
+		patches = append(patches, secretEnvPatch(mapping.OIDCClientSecret, "preview-oidc-client-secret", "client_secret"))
 	}
+	return patches
+}
 
-	// Database
+func databaseEnvPatches(namespace, appName, prNumber string, mapping *v1.EnvMapping) []EnvPatch {
+	var patches []EnvPatch
+	superuser := fmt.Sprintf("postgres-preview-%s-superuser", prNumber)
 	if mapping.DatabaseHost != "" {
 		patches = append(patches, EnvPatch{
 			Name:  mapping.DatabaseHost,
@@ -899,29 +926,16 @@ func (h *PreviewHandler) buildEnvPatches(namespace, appName, prNumber string, co
 		})
 	}
 	if mapping.DatabaseUser != "" {
-		patches = append(patches, EnvPatch{
-			Name: mapping.DatabaseUser,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: fmt.Sprintf("postgres-preview-%s-superuser", prNumber)},
-					Key:                  "username",
-				},
-			},
-		})
+		patches = append(patches, secretEnvPatch(mapping.DatabaseUser, superuser, "username"))
 	}
 	if mapping.DatabasePassword != "" {
-		patches = append(patches, EnvPatch{
-			Name: mapping.DatabasePassword,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: fmt.Sprintf("postgres-preview-%s-superuser", prNumber)},
-					Key:                  "password",
-				},
-			},
-		})
+		patches = append(patches, secretEnvPatch(mapping.DatabasePassword, superuser, "password"))
 	}
+	return patches
+}
 
-	// Redis
+func redisEnvPatches(namespace string, mapping *v1.EnvMapping) []EnvPatch {
+	var patches []EnvPatch
 	if mapping.RedisHost != "" {
 		patches = append(patches, EnvPatch{
 			Name:  mapping.RedisHost,
@@ -934,8 +948,11 @@ func (h *PreviewHandler) buildEnvPatches(namespace, appName, prNumber string, co
 			Value: "6379",
 		})
 	}
+	return patches
+}
 
-	// S3
+func s3EnvPatches(namespace, appName string, mapping *v1.EnvMapping) []EnvPatch {
+	var patches []EnvPatch
 	if mapping.S3Endpoint != "" {
 		patches = append(patches, EnvPatch{
 			Name:  mapping.S3Endpoint,
@@ -943,26 +960,10 @@ func (h *PreviewHandler) buildEnvPatches(namespace, appName, prNumber string, co
 		})
 	}
 	if mapping.S3AccessKey != "" {
-		patches = append(patches, EnvPatch{
-			Name: mapping.S3AccessKey,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "s3proxy-credentials"},
-					Key:                  "accessKeyId",
-				},
-			},
-		})
+		patches = append(patches, secretEnvPatch(mapping.S3AccessKey, "s3proxy-credentials", "accessKeyId"))
 	}
 	if mapping.S3SecretKey != "" {
-		patches = append(patches, EnvPatch{
-			Name: mapping.S3SecretKey,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "s3proxy-credentials"},
-					Key:                  "secretAccessKey",
-				},
-			},
-		})
+		patches = append(patches, secretEnvPatch(mapping.S3SecretKey, "s3proxy-credentials", "secretAccessKey"))
 	}
 	if mapping.S3Bucket != "" {
 		patches = append(patches, EnvPatch{
@@ -976,27 +977,31 @@ func (h *PreviewHandler) buildEnvPatches(namespace, appName, prNumber string, co
 			Value: "preview",
 		})
 	}
+	return patches
+}
 
-	// Arbitrary extra env overrides (repoint stripped-secret env at the preview
-	// S3 proxy, or set dummy values). These override any existing valueFrom; the
-	// patch renderer clears valueFrom for plain-value entries.
-	if len(mapping.ExtraEnv) != 0 {
-		s3Endpoint := fmt.Sprintf("http://s3proxy.%s.svc.cluster.local:8080", namespace)
-		s3AccessKey := fmt.Sprintf("preview-%s", prNumber)
-		s3SecretKey := fmt.Sprintf("preview-secret-%s", prNumber)
-		repl := strings.NewReplacer(
-			"{S3_ENDPOINT}", s3Endpoint,
-			"{S3_ACCESS_KEY}", s3AccessKey,
-			"{S3_SECRET_KEY}", s3SecretKey,
-			"{NAMESPACE}", namespace,
-			"{PR_NUMBER}", prNumber,
-			"{APP_NAME}", appName,
-		)
-		for k, v := range mapping.ExtraEnv {
-			patches = append(patches, EnvPatch{Name: k, Value: repl.Replace(v)})
-		}
+// extraEnvPatches renders arbitrary extra env overrides (repoint stripped-secret
+// env at the preview S3 proxy, or set dummy values). These override any existing
+// valueFrom; the patch renderer clears valueFrom for plain-value entries.
+func extraEnvPatches(namespace, appName, prNumber string, mapping *v1.EnvMapping) []EnvPatch {
+	if len(mapping.ExtraEnv) == 0 {
+		return nil
 	}
-
+	var patches []EnvPatch
+	s3Endpoint := fmt.Sprintf("http://s3proxy.%s.svc.cluster.local:8080", namespace)
+	s3AccessKey := fmt.Sprintf("preview-%s", prNumber)
+	s3SecretKey := fmt.Sprintf("preview-secret-%s", prNumber)
+	repl := strings.NewReplacer(
+		"{S3_ENDPOINT}", s3Endpoint,
+		"{S3_ACCESS_KEY}", s3AccessKey,
+		"{S3_SECRET_KEY}", s3SecretKey,
+		"{NAMESPACE}", namespace,
+		"{PR_NUMBER}", prNumber,
+		"{APP_NAME}", appName,
+	)
+	for k, v := range mapping.ExtraEnv {
+		patches = append(patches, EnvPatch{Name: k, Value: repl.Replace(v)})
+	}
 	return patches
 }
 
@@ -1062,6 +1067,47 @@ func (h *PreviewHandler) buildHelmValuePatches(namespace, appName, prNumber stri
 	return patches
 }
 
+// readPreviewDBCreds reads the preview CNPG superuser credentials, or nil if unavailable.
+func (h *PreviewHandler) readPreviewDBCreds(ctx context.Context, namespace, prNumber string) *DBCredentials {
+	secretName := fmt.Sprintf("postgres-preview-%s-superuser", prNumber)
+	secret := &corev1.Secret{}
+	if err := h.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: secretName}, secret); err != nil {
+		return nil
+	}
+	return &DBCredentials{
+		Username: string(secret.Data["username"]),
+		Password: string(secret.Data["password"]),
+	}
+}
+
+// applyHelmValuePatches sets the patches into values and strips valuesFrom;
+// reports whether anything changed.
+func (h *PreviewHandler) applyHelmValuePatches(hr *unstructured.Unstructured, values map[string]interface{}, patches map[string]string) (bool, error) {
+	modified := false
+	for path, value := range patches {
+		if h.setNestedValue(values, path, value) {
+			modified = true
+		}
+	}
+	stripped, err := stripValuesFrom(hr)
+	if err != nil {
+		return false, err
+	}
+	return modified || stripped, nil
+}
+
+// stripValuesFrom empties spec.valuesFrom if present; reports whether it changed.
+func stripValuesFrom(hr *unstructured.Unstructured) (bool, error) {
+	valuesFrom, found, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom")
+	if !found || len(valuesFrom) == 0 {
+		return false, nil
+	}
+	if err := unstructured.SetNestedSlice(hr.Object, []interface{}{}, "spec", "valuesFrom"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ensureHelmReleaseValues directly patches the HelmRelease's spec.values via the
 // Kubernetes API. This works around kustomize's inability to deep-merge spec.values
 // on HelmRelease (CRD uses x-kubernetes-preserve-unknown-fields: true, causing
@@ -1087,15 +1133,7 @@ func (h *PreviewHandler) ensureHelmReleaseValues(ctx context.Context, namespace,
 	}
 
 	// Read DB credentials if available
-	var dbCreds *DBCredentials
-	secretName := fmt.Sprintf("postgres-preview-%s-superuser", prNumber)
-	secret := &corev1.Secret{}
-	if err := h.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: secretName}, secret); err == nil {
-		dbCreds = &DBCredentials{
-			Username: string(secret.Data["username"]),
-			Password: string(secret.Data["password"]),
-		}
-	}
+	dbCreds := h.readPreviewDBCreds(ctx, namespace, prNumber)
 
 	// Read the HelmRelease
 	hr := &unstructured.Unstructured{}
@@ -1120,21 +1158,10 @@ func (h *PreviewHandler) ensureHelmReleaseValues(ctx context.Context, namespace,
 	// Build the full value patches
 	patches := h.buildHelmValuePatches(namespace, appName, prNumber, config, dbCreds)
 
-	// Check if values already match
-	modified := false
-	for path, value := range patches {
-		if h.setNestedValue(values, path, value) {
-			modified = true
-		}
-	}
-
-	// Also strip valuesFrom if still present
-	valuesFrom, found, _ := unstructured.NestedSlice(hr.Object, "spec", "valuesFrom")
-	if found && len(valuesFrom) > 0 {
-		if err := unstructured.SetNestedSlice(hr.Object, []interface{}{}, "spec", "valuesFrom"); err != nil {
-			return false, err
-		}
-		modified = true
+	// Check if values already match, and strip valuesFrom if still present
+	modified, err := h.applyHelmValuePatches(hr, values, patches)
+	if err != nil {
+		return false, err
 	}
 
 	if !modified {
@@ -1335,16 +1362,15 @@ func (h *PreviewHandler) TeardownSnapshots(ctx context.Context, appName, prNumbe
 		return err
 	}
 	var prodNS corev1.Namespace
-	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err == nil {
-		if prodNS.Annotations["postgres.cnpg.io/cluster-name"] != "" {
-			cns := prodNS.Annotations["postgres.cnpg.io/cluster-namespace"]
-			if cns == "" {
-				cns = "postgres"
-			}
-			if err := deleteByGVK("VolumeSnapshot", cns, fmt.Sprintf("postgres-preview-pr-%s", prNumber)); err != nil {
-				return err
-			}
-		}
+	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err != nil {
+		return nil
 	}
-	return nil
+	if prodNS.Annotations["postgres.cnpg.io/cluster-name"] == "" {
+		return nil
+	}
+	cns := prodNS.Annotations["postgres.cnpg.io/cluster-namespace"]
+	if cns == "" {
+		cns = "postgres"
+	}
+	return deleteByGVK("VolumeSnapshot", cns, fmt.Sprintf("postgres-preview-pr-%s", prNumber))
 }

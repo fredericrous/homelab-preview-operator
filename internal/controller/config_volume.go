@@ -25,6 +25,7 @@ import (
 
 // setupConfigVolume snapshots a production config PVC, clones it into the preview
 // namespace, runs a URL-rewrite Job, and patches the Deployment to use the clone.
+// holds-until: 2027-03-19 — length predates t112 (188 lines before); this ticket splits for cognitive complexity only
 func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appName, prNumber string, config *v1.PreviewConfig) error {
 	cv := config.Spec.ConfigVolume
 	if cv.Mode == v1.ConfigVolumeModeNFS {
@@ -78,45 +79,10 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	}
 
 	// Step B: Read snapshot metadata and create cross-namespace clone
-	// Re-read to get status fields
-	prodSnapshot = &unstructured.Unstructured{}
-	prodSnapshot.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "snapshot.storage.k8s.io",
-		Version: "v1",
-		Kind:    "VolumeSnapshot",
-	})
-	if err := h.client.Get(ctx, types.NamespacedName{Namespace: appName, Name: prodSnapshotName}, prodSnapshot); err != nil {
-		return fmt.Errorf("failed to re-read production snapshot: %w", err)
+	snapshotHandle, driver, restoreSize, err := h.readProdSnapshotMetadata(ctx, appName, prodSnapshotName)
+	if err != nil {
+		return err
 	}
-
-	boundVSCName, _, _ := unstructured.NestedString(prodSnapshot.Object, "status", "boundVolumeSnapshotContentName")
-	if boundVSCName == "" {
-		return fmt.Errorf("production snapshot has no boundVolumeSnapshotContentName")
-	}
-
-	// Read the bound VolumeSnapshotContent for snapshotHandle, driver, restoreSize
-	boundVSC := &unstructured.Unstructured{}
-	boundVSC.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "snapshot.storage.k8s.io",
-		Version: "v1",
-		Kind:    "VolumeSnapshotContent",
-	})
-	if err := h.client.Get(ctx, types.NamespacedName{Name: boundVSCName}, boundVSC); err != nil {
-		return fmt.Errorf("failed to get bound VolumeSnapshotContent: %w", err)
-	}
-
-	snapshotHandle, _, _ := unstructured.NestedString(boundVSC.Object, "status", "snapshotHandle")
-	if snapshotHandle == "" {
-		return fmt.Errorf("bound VolumeSnapshotContent has no snapshotHandle")
-	}
-	driver, _, _ := unstructured.NestedString(boundVSC.Object, "spec", "driver")
-
-	restoreSize, _, _ := unstructured.NestedString(prodSnapshot.Object, "status", "restoreSize")
-	if restoreSize == "" {
-		restoreSize = "5Gi"
-	}
-
-	h.log.Info("Got snapshot metadata", "handle", snapshotHandle, "driver", driver, "restoreSize", restoreSize)
 
 	// Create new VolumeSnapshotContent (cluster-scoped) pointing to preview namespace
 	vsc := &unstructured.Unstructured{}
@@ -212,6 +178,51 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 
 	h.log.Info("Config volume clone and rewrite complete", "app", appName, "clonePVC", clonePVCName)
 	return nil
+}
+
+// readProdSnapshotMetadata re-reads the production snapshot and its bound
+// VolumeSnapshotContent for snapshotHandle, driver and restoreSize.
+func (h *PreviewHandler) readProdSnapshotMetadata(ctx context.Context, appName, prodSnapshotName string) (snapshotHandle, driver, restoreSize string, err error) {
+	// Re-read to get status fields
+	prodSnapshot := &unstructured.Unstructured{}
+	prodSnapshot.SetGroupVersionKind(schema.GroupVersionKind{
+		Group:   "snapshot.storage.k8s.io",
+		Version: "v1",
+		Kind:    "VolumeSnapshot",
+	})
+	if err := h.client.Get(ctx, types.NamespacedName{Namespace: appName, Name: prodSnapshotName}, prodSnapshot); err != nil {
+		return "", "", "", fmt.Errorf("failed to re-read production snapshot: %w", err)
+	}
+
+	boundVSCName, _, _ := unstructured.NestedString(prodSnapshot.Object, "status", "boundVolumeSnapshotContentName")
+	if boundVSCName == "" {
+		return "", "", "", fmt.Errorf("production snapshot has no boundVolumeSnapshotContentName")
+	}
+
+	// Read the bound VolumeSnapshotContent for snapshotHandle, driver, restoreSize
+	boundVSC := &unstructured.Unstructured{}
+	boundVSC.SetGroupVersionKind(schema.GroupVersionKind{
+		Group:   "snapshot.storage.k8s.io",
+		Version: "v1",
+		Kind:    "VolumeSnapshotContent",
+	})
+	if err := h.client.Get(ctx, types.NamespacedName{Name: boundVSCName}, boundVSC); err != nil {
+		return "", "", "", fmt.Errorf("failed to get bound VolumeSnapshotContent: %w", err)
+	}
+
+	snapshotHandle, _, _ = unstructured.NestedString(boundVSC.Object, "status", "snapshotHandle")
+	if snapshotHandle == "" {
+		return "", "", "", fmt.Errorf("bound VolumeSnapshotContent has no snapshotHandle")
+	}
+	driver, _, _ = unstructured.NestedString(boundVSC.Object, "spec", "driver")
+
+	restoreSize, _, _ = unstructured.NestedString(prodSnapshot.Object, "status", "restoreSize")
+	if restoreSize == "" {
+		restoreSize = "5Gi"
+	}
+
+	h.log.Info("Got snapshot metadata", "handle", snapshotHandle, "driver", driver, "restoreSize", restoreSize)
+	return snapshotHandle, driver, restoreSize, nil
 }
 
 // runURLRewriteJob creates and waits for a Job that rewrites service URLs in config files.
@@ -462,31 +473,16 @@ func (h *PreviewHandler) resolveNFSConfigVolume(ctx context.Context, appName str
 		return nil, fmt.Errorf("mode: nfs supports raw-manifest Deployments only; Helm-rendered Deployments are not patched")
 	}
 
-	sizeLimit := resource.MustParse(defaultNFSSizeLimit)
-	copySeed := false
-	if cv.NFS != nil {
-		if cv.NFS.SizeLimit != nil {
-			if cv.NFS.SizeLimit.Sign() <= 0 {
-				return nil, fmt.Errorf("configVolume.nfs.sizeLimit %q must be positive", cv.NFS.SizeLimit.String())
-			}
-			sizeLimit = *cv.NFS.SizeLimit
-		}
-		if cv.NFS.Copy != nil {
-			copySeed = *cv.NFS.Copy
-		}
+	sizeLimit, copySeed, err := nfsSizeLimitAndCopy(cv)
+	if err != nil {
+		return nil, err
 	}
 
 	var deployment appsv1.Deployment
 	if err := h.client.Get(ctx, types.NamespacedName{Namespace: appName, Name: appName}, &deployment); err != nil {
 		return nil, fmt.Errorf("configVolume.claimName %q: cannot read production Deployment %q in namespace %q: %w", cv.ClaimName, appName, appName, err)
 	}
-	volumeName := ""
-	for _, volume := range deployment.Spec.Template.Spec.Volumes {
-		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == cv.ClaimName {
-			volumeName = volume.Name
-			break
-		}
-	}
+	volumeName := pvcVolumeName(&deployment, cv.ClaimName)
 	if volumeName == "" {
 		return nil, fmt.Errorf("configVolume.claimName %q is not used as a persistentVolumeClaim volume by Deployment %q in namespace %q", cv.ClaimName, appName, appName)
 	}
@@ -499,12 +495,8 @@ func (h *PreviewHandler) resolveNFSConfigVolume(ctx context.Context, appName str
 
 	// config-seed runs after the Deployment's own init containers and clears the volume first,
 	// so an init container that writes into it would lose its output.
-	for _, initContainer := range deployment.Spec.Template.Spec.InitContainers {
-		for _, mount := range initContainer.VolumeMounts {
-			if mount.Name == volumeName {
-				return nil, fmt.Errorf("configVolume.claimName %q: init container %q of Deployment %q mounts volume %q; nfs.copy: true would clear its output. Set nfs.copy: false or use mode: snapshot", cv.ClaimName, initContainer.Name, appName, volumeName)
-			}
-		}
+	if err := checkInitContainersLeaveVolume(&deployment, cv.ClaimName, appName, volumeName); err != nil {
+		return nil, err
 	}
 
 	volume, err := h.readBoundPV(ctx, appName, cv.ClaimName)
@@ -524,6 +516,46 @@ func (h *PreviewHandler) resolveNFSConfigVolume(ctx context.Context, appName str
 
 	h.log.Info("NFS config volume patched", "app", appName, "copy", true, "pv", volume.Name)
 	return resolved, nil
+}
+
+// nfsSizeLimitAndCopy reads the optional nfs.sizeLimit and nfs.copy settings.
+func nfsSizeLimitAndCopy(cv *v1.ConfigVolumeConfig) (sizeLimit resource.Quantity, copySeed bool, err error) {
+	sizeLimit = resource.MustParse(defaultNFSSizeLimit)
+	if cv.NFS == nil {
+		return sizeLimit, false, nil
+	}
+	if cv.NFS.SizeLimit != nil {
+		if cv.NFS.SizeLimit.Sign() <= 0 {
+			return sizeLimit, false, fmt.Errorf("configVolume.nfs.sizeLimit %q must be positive", cv.NFS.SizeLimit.String())
+		}
+		sizeLimit = *cv.NFS.SizeLimit
+	}
+	if cv.NFS.Copy != nil {
+		copySeed = *cv.NFS.Copy
+	}
+	return sizeLimit, copySeed, nil
+}
+
+// pvcVolumeName returns the name of the first Deployment volume backed by claimName, or "".
+func pvcVolumeName(deployment *appsv1.Deployment, claimName string) string {
+	for _, volume := range deployment.Spec.Template.Spec.Volumes {
+		if volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claimName {
+			return volume.Name
+		}
+	}
+	return ""
+}
+
+// checkInitContainersLeaveVolume fails when an init container mounts volumeName.
+func checkInitContainersLeaveVolume(deployment *appsv1.Deployment, claimName, appName, volumeName string) error {
+	for _, initContainer := range deployment.Spec.Template.Spec.InitContainers {
+		for _, mount := range initContainer.VolumeMounts {
+			if mount.Name == volumeName {
+				return fmt.Errorf("configVolume.claimName %q: init container %q of Deployment %q mounts volume %q; nfs.copy: true would clear its output. Set nfs.copy: false or use mode: snapshot", claimName, initContainer.Name, appName, volumeName)
+			}
+		}
+	}
+	return nil
 }
 
 // appRunAsIDs returns the uid and gid the app runs as: the app container's securityContext,

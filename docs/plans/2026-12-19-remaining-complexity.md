@@ -1,7 +1,7 @@
 ---
 canonical: homelab:docs/plans/2026-12-19-remaining-complexity.md
 phases: [1]
-status: open
+status: done
 branch: prog/follow-ups/t112-preview-operator-remaining-complexity
 repos: [homelab-preview-operator]
 adrs: []
@@ -33,5 +33,5 @@ log messages or errors. Existing tests stay unchanged and green.
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
-| gocognit | `gocognit -over 15 -ignore '(_test\|zz_generated\..*)[.]go$' .` | no output | pending |
-| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | pending |
+| gocognit | `gocognit -over 15 -ignore '(_test\|zz_generated\..*)[.]go$' .` | no output | pass |
+| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | pass |
