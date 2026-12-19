@@ -33,5 +33,9 @@ log messages or errors. Existing tests stay unchanged and green.
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
-| gocognit | `gocognit -over 15 -ignore '(_test\|zz_generated\..*)[.]go$' .` | no output | pass |
-| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | pass |
+| gocognit | `gocognit -over 15 -ignore '(_test\|zz_generated\..*)[.]go$' .` | no output | no output (exit 0) |
+| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | ok on api, cmd, internal/... (controller 284 s); `git diff --stat origin/main -- "*_test.go"` empty |
+
+## Implementation review
+
+- implementation-review (opus): approve-with-changes; read 9 of the 18 functions, no behaviour change found; its one finding (verification Actual column held a verdict) fixed. code-review-language (sonnet): only clone.go read, low findings, no behaviour change. Declined: renaming and wrapping nits (the plan forbids behaviour change). `config_volume.go setupConfigVolume` and `preview_handler.go setupS3Proxy` keep a `holds-until` waiver for the 100-line signal: their length predates this ticket.
