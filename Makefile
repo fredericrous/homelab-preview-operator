@@ -60,6 +60,9 @@ test-unit: fmt vet ## Run unit tests only.
 test-integration: manifests generate fmt vet envtest ## Run integration tests.
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./internal/controller -v
 
+envtest-assets: envtest ## Print the envtest assets path (the one ENVTEST_K8S_VERSION pin; CI exports it).
+	@$(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path
+
 test-coverage: test ## Generate test coverage report.
 	go tool cover -html=cover.out -o coverage.html
 	@echo "Coverage report generated: coverage.html"
@@ -139,4 +142,4 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 	test -s $(GOLANGCI_LINT) && $(GOLANGCI_LINT) --version | grep -q "version $(GOLANGCI_LINT_VERSION:v%=%) " || \
 	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh | sh -s -- -b $(LOCALBIN) $(GOLANGCI_LINT_VERSION)
 
-.PHONY: all help manifests generate fmt vet lint test test-unit test-integration test-coverage tidy build run docker-build docker-push docker-buildx install uninstall deploy undeploy controller-gen envtest golangci-lint
+.PHONY: all help manifests generate fmt vet lint test test-unit test-integration envtest-assets test-coverage tidy build run docker-build docker-push docker-buildx install uninstall deploy undeploy controller-gen envtest golangci-lint

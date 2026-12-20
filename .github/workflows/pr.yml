@@ -170,7 +170,8 @@ jobs:
       - name: Run unit tests with coverage
         id: unit_tests
         run: |
-          export KUBEBUILDER_ASSETS="$(${GITHUB_WORKSPACE}/bin/setup-envtest use 1.29.0 --bin-dir ${GITHUB_WORKSPACE}/bin -p path)"
+          assets="$(make -s envtest-assets)"
+          export KUBEBUILDER_ASSETS="$assets"
           if go test ./... -coverprofile=coverage.out -covermode=atomic -race; then
             echo "unit_tests_passed=true" >> $GITHUB_OUTPUT
           else

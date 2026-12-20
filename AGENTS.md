@@ -41,7 +41,12 @@ check whose processes are busy on CPU is not "silent": it can run to the
 load (`greengate.idleLoadScale`), and a heavy check (clippy, a test suite) may
 first queue for a host slot (`greengate.hostSlots`) while other worktrees run
 theirs. A test suite may legitimately run for most of that. If your tooling caps a foreground command below it,
-run the command in the background and read its result when it exits —
+land with `greengate land --detach` in the foreground: it exits at once and
+prints the `greengate land --wait <receipt>` command, which follows the
+land and exits with its code; a `--wait` cut short by the cap is run again,
+and the land goes on meanwhile. A land run in the background instead is
+refused by agent guards: its result is unknown when the call returns. Run
+any other such command in the background and read its result when it exits —
 while it runs, a line a minute on stderr says which check is alive and
 when it last printed. A push killed mid-suite pushed nothing; a commit
 killed mid-check committed nothing, and your unstaged work stays parked
