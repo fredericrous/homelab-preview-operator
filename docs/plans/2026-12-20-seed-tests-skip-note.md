@@ -22,7 +22,7 @@ A laptop without a running docker daemon does not read the NFS seed-script tests
 
 ## Phases
 
-- [ ] Phase 1: `Makefile`: target `seed-test-note` prints a NOTE when `docker info` fails; `test`, `test-unit` and `test-integration` run it last.
+- [x] Phase 1: `Makefile`: target `seed-test-note` prints a NOTE when `docker info` fails; `test`, `test-unit` and `test-integration` run it last.
 
 ## Non-goals
 
@@ -31,8 +31,8 @@ No note when `go test` itself fails (the failure is already visible). No change 
 ## Verification
 
 1. input: `make seed-test-note` with docker stopped → expected: the NOTE line → actual: the NOTE printed, exit 0.
-3. input: `make test-integration` with docker stopped → expected: NOTE is the last output line → actual: `ok internal/controller 10.3s`, then the NOTE, exit 0.
-2. input: `make seed-test-note` with docker up → expected: no output → actual: none (stub `docker info` exiting 0), exit 0.
+2. input: `make test-integration` with docker stopped → expected: NOTE is the last output line → actual: `ok internal/controller 10.3s`, then the NOTE, exit 0.
+3. input: `make seed-test-note` with docker up → expected: no output → actual: none (stub `docker info` exiting 0), exit 0.
 
 ## Code review
 
