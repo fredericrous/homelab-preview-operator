@@ -67,6 +67,7 @@ test-unit: fmt vet ## Run unit tests only.
 
 test-integration: manifests generate fmt vet envtest ## Run integration tests.
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./internal/controller -v
+	@$(MAKE) --no-print-directory seed-test-note
 
 envtest-assets: envtest ## Print the envtest assets path (the one ENVTEST_K8S_VERSION pin; CI exports it).
 	@$(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path
