@@ -53,12 +53,21 @@ test: manifests generate fmt vet envtest ## Run tests.
 	@test -d $(LOCALBIN) || mkdir -p $(LOCALBIN)
 	@test -f $(ENVTEST) || GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -coverprofile cover.out
+	@$(MAKE) --no-print-directory seed-test-note
+
+# The NFS seed-script tests need a running docker daemon and skip without one (CI fails instead).
+# A passing `go test` hides skips, so say it on the local gate.
+.PHONY: seed-test-note
+seed-test-note:
+	@docker info >/dev/null 2>&1 || echo "NOTE: docker is not running: the NFS seed-script tests (config_volume_nfs_test.go) were SKIPPED, not passed; CI runs them"
 
 test-unit: fmt vet ## Run unit tests only.
 	go test ./api/... ./internal/... -coverprofile cover.out
+	@$(MAKE) --no-print-directory seed-test-note
 
 test-integration: manifests generate fmt vet envtest ## Run integration tests.
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./internal/controller -v
+	@$(MAKE) --no-print-directory seed-test-note
 
 envtest-assets: envtest ## Print the envtest assets path (the one ENVTEST_K8S_VERSION pin; CI exports it).
 	@$(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path
