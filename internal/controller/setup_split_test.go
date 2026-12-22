@@ -42,10 +42,9 @@ type splitScenario struct {
 	domain  string
 	objects func() []client.Object
 	run     func(context.Context, *PreviewHandler) error
-	// rerun runs the function once, unrecorded, before the recorded run.
-	rerun bool
-	// afterFirstRun edits the stored state between the unrecorded run and the recorded one.
-	afterFirstRun func(*testing.T, client.Client)
+	// betweenRuns, when set, makes the recorded run a rerun: the function first runs once
+	// unrecorded, then betweenRuns edits the stored state.
+	betweenRuns func(*testing.T, client.Client)
 	// swallowedKind names the kind whose first Get failure the function ignores.
 	swallowedKind string
 }
@@ -258,16 +257,14 @@ func runSplitScenario(t *testing.T, scenario splitScenario, fault splitFault) sp
 	logger := funcr.New(func(_, args string) { fmt.Fprintf(&recorder.trace, "log %s\n", args) }, funcr.Options{Verbosity: 10})
 	handler := NewPreviewHandler(interceptor.NewClient(base, recorder.funcs()), logger, scenario.domain)
 
-	if scenario.rerun {
-		if err := scenario.run(context.Background(), handler); err != nil {
+	if scenario.betweenRuns != nil {
+		if err := scenario.run(t.Context(), handler); err != nil {
 			t.Fatalf("unrecorded first run: %v", err)
 		}
-		if scenario.afterFirstRun != nil {
-			scenario.afterFirstRun(t, base)
-		}
+		scenario.betweenRuns(t, base)
 	}
 	recorder.reset(fault)
-	err := scenario.run(context.Background(), handler)
+	err := scenario.run(t.Context(), handler)
 
 	returned := "<nil>"
 	if err != nil {
@@ -416,7 +413,7 @@ func TestSetupSplitConfigVolume(t *testing.T) {
 	defaults := configVolumeInput{app: "radarr", namespace: "preview-pr-7", pr: "7", claim: "radarr-config", domain: "example.test"}
 	firstRun := configVolumeScenario("configvolume_first_run", defaults)
 	rerun := configVolumeScenario("configvolume_rerun", defaults)
-	rerun.rerun = true
+	rerun.betweenRuns = func(*testing.T, client.Client) {}
 	custom := configVolumeScenario("configvolume_custom_names", configVolumeInput{
 		app: "sonarr", namespace: "sandbox-review", pr: "42", claim: "tv-settings",
 		domain: "apps.example.org", snapshotClass: "csi-custom-snapclass", restoreSize: "7Gi",
@@ -437,31 +434,35 @@ func TestSetupSplitConfigVolume(t *testing.T) {
 	})
 }
 
-func s3ProxyScenario(name string) splitScenario {
+func s3ProxyScenario(name, namespace, bucket, pr string) splitScenario {
 	return splitScenario{
 		name:   name,
 		domain: "example.test",
 		run: func(ctx context.Context, h *PreviewHandler) error {
-			return h.setupS3Proxy(ctx, "preview-pr-7", "media-bucket", "7")
+			return h.setupS3Proxy(ctx, namespace, bucket, pr)
 		},
 	}
 }
 
 func TestSetupSplitS3Proxy(t *testing.T) {
 	t.Parallel()
-	testSplitScenario(t, s3ProxyScenario("s3proxy_first_run"), nil)
+	testSplitScenario(t, s3ProxyScenario("s3proxy_first_run", "preview-pr-7", "media-bucket", "7"), nil)
+	custom := s3ProxyScenario("s3proxy_custom_names", "sandbox-review", "tv-bucket", "42")
+	t.Run(custom.name, func(t *testing.T) {
+		t.Parallel()
+		pinSplitScenario(t, custom, nil)
+	})
 
 	claimKey := types.NamespacedName{Namespace: "preview-pr-7", Name: "s3proxy-data"}
-	rerun := s3ProxyScenario("s3proxy_rerun")
-	rerun.rerun = true
-	rerun.afterFirstRun = func(t *testing.T, c client.Client) {
+	rerun := s3ProxyScenario("s3proxy_rerun", "preview-pr-7", "media-bucket", "7")
+	rerun.betweenRuns = func(t *testing.T, c client.Client) {
 		t.Helper()
 		var claim corev1.PersistentVolumeClaim
-		if err := c.Get(context.Background(), claimKey, &claim); err != nil {
+		if err := c.Get(t.Context(), claimKey, &claim); err != nil {
 			t.Fatal(err)
 		}
 		claim.Spec.VolumeName = "pv-bound-0001"
-		if err := c.Update(context.Background(), &claim); err != nil {
+		if err := c.Update(t.Context(), &claim); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -470,7 +471,7 @@ func TestSetupSplitS3Proxy(t *testing.T) {
 			t.Error("the bound claim received an Update")
 		}
 		var stored corev1.PersistentVolumeClaim
-		if err := outcome.stored.Get(context.Background(), claimKey, &stored); err != nil {
+		if err := outcome.stored.Get(t.Context(), claimKey, &stored); err != nil {
 			t.Fatal(err)
 		}
 		// What the unrecorded run created (resourceVersion 1) plus the one edit above (2).
