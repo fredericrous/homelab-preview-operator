@@ -1,0 +1,22 @@
+call Create PersistentVolumeClaim preview-pr-7/s3proxy-data
+  injected failure
+  {
+    "metadata": {
+      "name": "s3proxy-data",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "accessModes": [
+        "ReadWriteOnce"
+      ],
+      "resources": {
+        "requests": {
+          "storage": "5Gi"
+        }
+      },
+      "storageClassName": "rook-ceph-block"
+    },
+    "status": {}
+  }
+returned failed to create PVC: injected fault

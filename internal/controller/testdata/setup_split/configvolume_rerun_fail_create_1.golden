@@ -1,0 +1,22 @@
+log "level"=0 "msg"="Creating config volume snapshot in production namespace" "namespace"="radarr" "pvc"="radarr-config"
+call Create VolumeSnapshot radarr/config-preview-pr-7
+  injected failure
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshot",
+    "metadata": {
+      "labels": {
+        "preview.homelab/pr": "7",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-pr-7",
+      "namespace": "radarr"
+    },
+    "spec": {
+      "source": {
+        "persistentVolumeClaimName": "radarr-config"
+      },
+      "volumeSnapshotClassName": "ceph-block-snapshot"
+    }
+  }
+returned failed to create production VolumeSnapshot: injected fault

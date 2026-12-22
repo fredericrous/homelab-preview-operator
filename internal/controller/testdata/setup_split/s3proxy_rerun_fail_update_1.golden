@@ -1,0 +1,50 @@
+call Create PersistentVolumeClaim preview-pr-7/s3proxy-data
+  {
+    "metadata": {
+      "name": "s3proxy-data",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "accessModes": [
+        "ReadWriteOnce"
+      ],
+      "resources": {
+        "requests": {
+          "storage": "5Gi"
+        }
+      },
+      "storageClassName": "rook-ceph-block"
+    },
+    "status": {}
+  }
+call Create Secret preview-pr-7/s3proxy-credentials
+  {
+    "metadata": {
+      "name": "s3proxy-credentials",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "stringData": {
+      "accessKeyId": "preview-7",
+      "secretAccessKey": "preview-secret-7"
+    },
+    "type": "Opaque"
+  }
+call Get Secret preview-pr-7/s3proxy-credentials
+call Update Secret preview-pr-7/s3proxy-credentials
+  injected failure
+  {
+    "metadata": {
+      "name": "s3proxy-credentials",
+      "namespace": "preview-pr-7",
+      "resourceVersion": "1",
+      "creationTimestamp": null
+    },
+    "stringData": {
+      "accessKeyId": "preview-7",
+      "secretAccessKey": "preview-secret-7"
+    },
+    "type": "Opaque"
+  }
+returned failed to create s3proxy credentials: injected fault
