@@ -1364,7 +1364,7 @@ func (h *PreviewHandler) TeardownSnapshots(ctx context.Context, appName, prNumbe
 	var prodNS corev1.Namespace
 	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err != nil {
 		// A namespace that is gone has no annotation naming a cluster namespace, so the
-		// CNPG snapshot cannot be located (the plan accepts this as before).
+		// CNPG snapshot cannot be located (as before).
 		// Any other error is transient: return it so the reconcile retries and the
 		// finalizer stays until the CNPG snapshot can be located.
 		if errors.IsNotFound(err) {

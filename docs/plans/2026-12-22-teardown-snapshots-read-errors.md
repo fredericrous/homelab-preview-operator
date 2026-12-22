@@ -15,7 +15,7 @@ none — a small guard and two tests; the behaviour change is what the ticket as
 `TeardownSnapshots` reads the production namespace to find the CNPG cluster
 namespace annotation. It ignores every error from that read, so a transient API
 error leaves the CNPG preview VolumeSnapshot behind while the finalizer is
-removed. NotFound keeps tearing down (nothing to read, nothing to reap); any
+removed. NotFound keeps tearing down (the CNPG snapshot cannot be located and may be left behind, as before); any
 other error is returned, so the reconcile requeues and the finalizer stays.
 
 ## Phase 1
