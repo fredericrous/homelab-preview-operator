@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/t176-teardown-snapshots-namespace-read-errors
 ticket: homelab:follow-ups/t176-teardown-snapshots-namespace-read-errors
 repos: [homelab-preview-operator]
@@ -10,6 +10,10 @@ phases: [1]
 ## Review panel
 
 none — a small guard and two tests; the behaviour change is what the ticket asks for.
+
+## Code review
+
+none — a one-guard change in one function with its tests.
 
 ## Goal
 `TeardownSnapshots` reads the production namespace to find the CNPG cluster
@@ -23,11 +27,16 @@ other error is returned, so the reconcile requeues and the finalizer stays.
   NotFound, else a wrapped error.
 - `internal/controller/teardown_rerender_test.go`: a NotFound test (namespace
   absent: no error, config snapshot still deleted) and a transient-error test
-  (interceptor fails Get on Namespace: error returned, CNPG snapshot kept).
+  (interceptor fails Get on Namespace: error returned, CNPG snapshot kept), and a
+  `reconcileDeletion` test (same failure: error returned, finalizer still present).
 - Verify: `go test ./internal/controller/...`.
 
 ## Verification
-- `go test ./internal/controller/` (234 s, ok): `TestTeardownSnapshotsNamespaceNotFound`
-  passes (no error, config snapshot deleted); `TestTeardownSnapshotsNamespaceReadError`
-  passes (error returned, CNPG snapshot kept); `TestTeardownSnapshots` unchanged and passing.
-- The caller returns the error before `RemoveFinalizer`; the ClusterRole grants `get` on namespaces.
+- `go test ./internal/controller/ -run 'Teardown|ReconcileDeletion'` (ok, 32 s; the full
+  package ran ok earlier, 234 s): `TestTeardownSnapshotsNamespaceNotFound` (input: namespace
+  absent; expected and actual: no error, config snapshot deleted);
+  `TestTeardownSnapshotsNamespaceReadError` (input: Get on Namespace fails; expected and
+  actual: error returned, CNPG snapshot kept); `TestReconcileDeletionKeepsFinalizerOnNamespaceReadError`
+  (same failure through `reconcileDeletion`: error returned, finalizer still present);
+  `TestTeardownSnapshots` unchanged and passing.
+- The ClusterRole grants `get` on namespaces.
