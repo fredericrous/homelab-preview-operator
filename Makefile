@@ -46,7 +46,7 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 lint: golangci-lint ## Run golangci-lint at the pinned version, exactly as CI does.
-	$(GOLANGCI_LINT) run --timeout 5m
+	$(GOLANGCI_LINT) run --timeout 10m
 
 test: manifests generate fmt vet envtest ## Run tests.
 	@echo "Setting up envtest binaries..."
