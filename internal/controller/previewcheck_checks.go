@@ -151,18 +151,29 @@ func (r *PreviewCheckReconciler) checkHTTP(ctx context.Context, log logr.Logger,
 	}, nil
 }
 
+// scanResult is what scanReports found. done is true when step is already the
+// verdict for this pass.
+type scanResult struct {
+	ids     []string
+	matched string
+	step    checkStep
+	done    bool
+}
+
 // scanReports collects the finding ids of every VulnerabilityReport describing
-// image. done is true when step is already the verdict for this pass.
-func (r *PreviewCheckReconciler) scanReports(ctx context.Context, env *checkEnv, image string) (ids []string, matched string, step checkStep, done bool, err error) {
+// image.
+func (r *PreviewCheckReconciler) scanReports(ctx context.Context, env *checkEnv, image string) (scanResult, error) {
 	reports := &unstructured.UnstructuredList{}
 	reports.SetGroupVersionKind(gvkVulnReportList)
-	if err = r.List(ctx, reports, client.InNamespace(env.nsName)); err != nil {
+	if err := r.List(ctx, reports, client.InNamespace(env.nsName)); err != nil {
 		if step, ok := namespaceGoneStep(err); ok {
-			return nil, "", step, true, nil
+			return scanResult{step: step, done: true}, nil
 		}
-		return nil, "", checkStep{}, false, fmt.Errorf("list vulnerabilityreports in %s: %w", env.nsName, err)
+		return scanResult{}, fmt.Errorf("list vulnerabilityreports in %s: %w", env.nsName, err)
 	}
 
+	var ids []string
+	var matched string
 	for i := range reports.Items {
 		artifact := reportArtifact(&reports.Items[i])
 		if !previewcheck.MatchesImage(artifact, image) {
@@ -174,15 +185,15 @@ func (r *PreviewCheckReconciler) scanReports(ctx context.Context, env *checkEnv,
 	if matched == "" {
 		// trivy-operator queues roughly 240 workloads ahead of a new preview, so
 		// "not scanned yet" is the normal state for several minutes.
-		return nil, "", checkStep{
+		return scanResult{step: checkStep{
 			phase:   previewv1.CheckRunning,
 			reason:  previewv1.ReasonScanPending,
 			message: fmt.Sprintf("no VulnerabilityReport for %s yet", image),
 			requeue: 30 * time.Second,
-		}, true, nil
+		}, done: true}, nil
 	}
 
-	return ids, matched, checkStep{}, false, nil
+	return scanResult{ids: ids, matched: matched}, nil
 }
 
 // checkTrivy re-scores the previewed image's CVEs against the thresholds.
@@ -204,10 +215,11 @@ func (r *PreviewCheckReconciler) checkTrivy(ctx context.Context, log logr.Logger
 	}
 	pc.Status.ResolvedImage = image
 
-	ids, matched, step, done, err := r.scanReports(ctx, env, image)
-	if done || err != nil {
-		return step, err
+	scan, err := r.scanReports(ctx, env, image)
+	if scan.done || err != nil {
+		return scan.step, err
 	}
+	ids, matched := scan.ids, scan.matched
 
 	cves, dropped := previewcheck.ExtractCVEs(ids)
 	details := map[string]string{

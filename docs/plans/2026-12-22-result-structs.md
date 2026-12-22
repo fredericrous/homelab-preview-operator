@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 branch: prog/follow-ups/t178-preview-operator-result-structs
 ticket: homelab:follow-ups/t178-preview-operator-result-structs
 repos: [homelab-preview-operator]

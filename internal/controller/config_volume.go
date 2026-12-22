@@ -79,10 +79,11 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	}
 
 	// Step B: Read snapshot metadata and create cross-namespace clone
-	snapshotHandle, driver, restoreSize, err := h.readProdSnapshotMetadata(ctx, appName, prodSnapshotName)
+	meta, err := h.readProdSnapshotMetadata(ctx, appName, prodSnapshotName)
 	if err != nil {
 		return err
 	}
+	snapshotHandle, driver, restoreSize := meta.snapshotHandle, meta.driver, meta.restoreSize
 
 	// Create new VolumeSnapshotContent (cluster-scoped) pointing to preview namespace
 	vsc := &unstructured.Unstructured{}
@@ -180,9 +181,17 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	return nil
 }
 
+// snapshotMetadata is what the production snapshot and its bound
+// VolumeSnapshotContent say about the data to clone.
+type snapshotMetadata struct {
+	snapshotHandle string
+	driver         string
+	restoreSize    string
+}
+
 // readProdSnapshotMetadata re-reads the production snapshot and its bound
 // VolumeSnapshotContent for snapshotHandle, driver and restoreSize.
-func (h *PreviewHandler) readProdSnapshotMetadata(ctx context.Context, appName, prodSnapshotName string) (snapshotHandle, driver, restoreSize string, err error) {
+func (h *PreviewHandler) readProdSnapshotMetadata(ctx context.Context, appName, prodSnapshotName string) (snapshotMetadata, error) {
 	// Re-read to get status fields
 	prodSnapshot := &unstructured.Unstructured{}
 	prodSnapshot.SetGroupVersionKind(schema.GroupVersionKind{
@@ -191,12 +200,12 @@ func (h *PreviewHandler) readProdSnapshotMetadata(ctx context.Context, appName, 
 		Kind:    "VolumeSnapshot",
 	})
 	if err := h.client.Get(ctx, types.NamespacedName{Namespace: appName, Name: prodSnapshotName}, prodSnapshot); err != nil {
-		return "", "", "", fmt.Errorf("failed to re-read production snapshot: %w", err)
+		return snapshotMetadata{}, fmt.Errorf("failed to re-read production snapshot: %w", err)
 	}
 
 	boundVSCName, _, _ := unstructured.NestedString(prodSnapshot.Object, "status", "boundVolumeSnapshotContentName")
 	if boundVSCName == "" {
-		return "", "", "", fmt.Errorf("production snapshot has no boundVolumeSnapshotContentName")
+		return snapshotMetadata{}, fmt.Errorf("production snapshot has no boundVolumeSnapshotContentName")
 	}
 
 	// Read the bound VolumeSnapshotContent for snapshotHandle, driver, restoreSize
@@ -207,22 +216,22 @@ func (h *PreviewHandler) readProdSnapshotMetadata(ctx context.Context, appName, 
 		Kind:    "VolumeSnapshotContent",
 	})
 	if err := h.client.Get(ctx, types.NamespacedName{Name: boundVSCName}, boundVSC); err != nil {
-		return "", "", "", fmt.Errorf("failed to get bound VolumeSnapshotContent: %w", err)
+		return snapshotMetadata{}, fmt.Errorf("failed to get bound VolumeSnapshotContent: %w", err)
 	}
 
-	snapshotHandle, _, _ = unstructured.NestedString(boundVSC.Object, "status", "snapshotHandle")
+	snapshotHandle, _, _ := unstructured.NestedString(boundVSC.Object, "status", "snapshotHandle")
 	if snapshotHandle == "" {
-		return "", "", "", fmt.Errorf("bound VolumeSnapshotContent has no snapshotHandle")
+		return snapshotMetadata{}, fmt.Errorf("bound VolumeSnapshotContent has no snapshotHandle")
 	}
-	driver, _, _ = unstructured.NestedString(boundVSC.Object, "spec", "driver")
+	driver, _, _ := unstructured.NestedString(boundVSC.Object, "spec", "driver")
 
-	restoreSize, _, _ = unstructured.NestedString(prodSnapshot.Object, "status", "restoreSize")
+	restoreSize, _, _ := unstructured.NestedString(prodSnapshot.Object, "status", "restoreSize")
 	if restoreSize == "" {
 		restoreSize = "5Gi"
 	}
 
 	h.log.Info("Got snapshot metadata", "handle", snapshotHandle, "driver", driver, "restoreSize", restoreSize)
-	return snapshotHandle, driver, restoreSize, nil
+	return snapshotMetadata{snapshotHandle: snapshotHandle, driver: driver, restoreSize: restoreSize}, nil
 }
 
 // runURLRewriteJob creates and waits for a Job that rewrites service URLs in config files.

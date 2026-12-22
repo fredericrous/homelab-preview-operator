@@ -251,64 +251,73 @@ func (r *MigrationCheckReconciler) checkReady(ctx context.Context, log logr.Logg
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 
-	cluster, user, pass, state, err := r.fetchCloneCredentials(ctx, cloneNS, clusterName)
+	creds, err := r.fetchCloneCredentials(ctx, cloneNS, clusterName)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if state != "" {
-		return notReady(state)
+	if creds.notReady != "" {
+		return notReady(creds.notReady)
 	}
 
 	dbName := mc.Spec.DatabaseName
 	if dbName == "" {
 		dbName = mc.Spec.AppName
 	}
-	dsn := buildDatabaseURL(user, pass, fmt.Sprintf("%s-rw.%s.svc.cluster.local", clusterName, cloneNS), dbName)
+	dsn := buildDatabaseURL(creds.user, creds.pass, fmt.Sprintf("%s-rw.%s.svc.cluster.local", clusterName, cloneNS), dbName)
 
-	return r.publishCloneReady(ctx, log, mc, cluster, dsn)
+	return r.publishCloneReady(ctx, log, mc, creds.cluster, dsn)
+}
+
+// cloneCredentials is the clone cluster and its superuser login. A non-empty
+// notReady means the clone is not ready yet and the rest is unset.
+type cloneCredentials struct {
+	cluster  *unstructured.Unstructured
+	user     string
+	pass     string
+	notReady string
 }
 
 // fetchCloneCredentials reads the clone cluster, its -rw endpoints and the
-// superuser secret. A non-empty state means the clone is not ready yet.
-func (r *MigrationCheckReconciler) fetchCloneCredentials(ctx context.Context, cloneNS, clusterName string) (cluster *unstructured.Unstructured, user, pass, state string, err error) {
-	cluster = &unstructured.Unstructured{}
+// superuser secret.
+func (r *MigrationCheckReconciler) fetchCloneCredentials(ctx context.Context, cloneNS, clusterName string) (cloneCredentials, error) {
+	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"})
 	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName}, cluster); err != nil {
 		if errors.IsNotFound(err) {
-			return nil, "", "", "cluster not found", nil
+			return cloneCredentials{notReady: "cluster not found"}, nil
 		}
-		return nil, "", "", "", err
+		return cloneCredentials{}, err
 	}
 	if settled, st := cnpgClusterSettled(cluster); !settled {
-		return nil, "", "", st, nil
+		return cloneCredentials{notReady: st}, nil
 	}
 
 	// -rw endpoints ready == primary accepting connections.
 	eps := &corev1.Endpoints{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName + "-rw"}, eps); err != nil {
 		if errors.IsNotFound(err) {
-			return nil, "", "", "-rw endpoints not found", nil
+			return cloneCredentials{notReady: "-rw endpoints not found"}, nil
 		}
-		return nil, "", "", "", err
+		return cloneCredentials{}, err
 	}
 	if !endpointsReady(eps) {
-		return nil, "", "", "-rw endpoints not ready", nil
+		return cloneCredentials{notReady: "-rw endpoints not ready"}, nil
 	}
 
 	// Superuser secret (CNPG creates <cluster>-superuser with enableSuperuserAccess).
 	suSecret := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: cloneNS, Name: clusterName + "-superuser"}, suSecret); err != nil {
 		if errors.IsNotFound(err) {
-			return nil, "", "", "superuser secret not found", nil
+			return cloneCredentials{notReady: "superuser secret not found"}, nil
 		}
-		return nil, "", "", "", err
+		return cloneCredentials{}, err
 	}
-	user = string(suSecret.Data["username"])
-	pass = string(suSecret.Data["password"])
+	user := string(suSecret.Data["username"])
+	pass := string(suSecret.Data["password"])
 	if user == "" || pass == "" {
-		return nil, "", "", "superuser secret empty", nil
+		return cloneCredentials{notReady: "superuser secret empty"}, nil
 	}
-	return cluster, user, pass, "", nil
+	return cloneCredentials{cluster: cluster, user: user, pass: pass}, nil
 }
 
 // publishCloneReady publishes the DATABASE_URL Secret and moves to Ready.
