@@ -1,0 +1,114 @@
+log "level"=0 "msg"="Creating config volume snapshot in production namespace" "namespace"="radarr" "pvc"="radarr-config"
+call Create VolumeSnapshot radarr/config-preview-pr-7
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshot",
+    "metadata": {
+      "labels": {
+        "preview.homelab/pr": "7",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-pr-7",
+      "namespace": "radarr"
+    },
+    "spec": {
+      "source": {
+        "persistentVolumeClaimName": "radarr-config"
+      },
+      "volumeSnapshotClassName": "ceph-block-snapshot"
+    }
+  }
+call Get VolumeSnapshot radarr/config-preview-pr-7
+call Update VolumeSnapshot radarr/config-preview-pr-7
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshot",
+    "metadata": {
+      "labels": {
+        "preview.homelab/pr": "7",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-pr-7",
+      "namespace": "radarr",
+      "resourceVersion": "2"
+    },
+    "spec": {
+      "source": {
+        "persistentVolumeClaimName": "radarr-config"
+      },
+      "volumeSnapshotClassName": "ceph-block-snapshot"
+    }
+  }
+call Get VolumeSnapshot radarr/config-preview-pr-7
+log "level"=0 "msg"="VolumeSnapshot is ready" "namespace"="radarr" "name"="config-preview-pr-7"
+call Get VolumeSnapshot radarr/config-preview-pr-7
+call Get VolumeSnapshotContent /snapcontent-production
+log "level"=0 "msg"="Got snapshot metadata" "handle"="handle-0001" "driver"="rbd.csi.example.test" "restoreSize"="5Gi"
+call Create VolumeSnapshotContent /config-preview-radarr-pr-7-content
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshotContent",
+    "metadata": {
+      "labels": {
+        "preview.homelab/namespace": "preview-pr-7",
+        "preview.homelab/pr": "7",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-radarr-pr-7-content"
+    },
+    "spec": {
+      "deletionPolicy": "Retain",
+      "driver": "rbd.csi.example.test",
+      "source": {
+        "snapshotHandle": "handle-0001"
+      },
+      "volumeSnapshotClassName": "ceph-block-snapshot",
+      "volumeSnapshotRef": {
+        "name": "radarr-config-snapshot",
+        "namespace": "preview-pr-7"
+      }
+    }
+  }
+call Get VolumeSnapshotContent /config-preview-radarr-pr-7-content
+call Update VolumeSnapshotContent /config-preview-radarr-pr-7-content
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshotContent",
+    "metadata": {
+      "labels": {
+        "preview.homelab/namespace": "preview-pr-7",
+        "preview.homelab/pr": "7",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-radarr-pr-7-content",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "deletionPolicy": "Retain",
+      "driver": "rbd.csi.example.test",
+      "source": {
+        "snapshotHandle": "handle-0001"
+      },
+      "volumeSnapshotClassName": "ceph-block-snapshot",
+      "volumeSnapshotRef": {
+        "name": "radarr-config-snapshot",
+        "namespace": "preview-pr-7"
+      }
+    }
+  }
+call Create VolumeSnapshot preview-pr-7/radarr-config-snapshot
+  injected failure
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshot",
+    "metadata": {
+      "name": "radarr-config-snapshot",
+      "namespace": "preview-pr-7"
+    },
+    "spec": {
+      "source": {
+        "volumeSnapshotContentName": "config-preview-radarr-pr-7-content"
+      }
+    }
+  }
+returned failed to create preview VolumeSnapshot: injected fault
