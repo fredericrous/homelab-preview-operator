@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	logr "github.com/go-logr/logr"
@@ -12,7 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/fredericrous/homelab-preview-operator/api/v1"
 )
@@ -103,5 +106,45 @@ func TestTeardownSnapshots(t *testing.T) {
 	// Idempotent: a second teardown with everything already gone must not error.
 	if err := h.TeardownSnapshots(context.Background(), "myapp", "7"); err != nil {
 		t.Errorf("second teardown should be a no-op, got %v", err)
+	}
+}
+
+func TestTeardownSnapshotsNamespaceNotFound(t *testing.T) {
+	cfg := snapObj("VolumeSnapshot", "myapp", "config-preview-pr-7")
+	c := fake.NewClientBuilder().WithScheme(snapScheme()).WithObjects(cfg).Build()
+	h := &PreviewHandler{client: c, log: logr.Discard()}
+
+	if err := h.TeardownSnapshots(context.Background(), "myapp", "7"); err != nil {
+		t.Fatalf("a missing namespace must still tear down, got %v", err)
+	}
+	got := cfg.DeepCopy()
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "myapp", Name: "config-preview-pr-7"}, got); !errors.IsNotFound(err) {
+		t.Errorf("config snapshot should be deleted, got err=%v", err)
+	}
+}
+
+func TestTeardownSnapshotsNamespaceReadError(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:        "myapp",
+		Annotations: map[string]string{"postgres.cnpg.io/cluster-name": "postgres-apps"},
+	}}
+	pg := snapObj("VolumeSnapshot", "postgres", "postgres-preview-pr-7")
+	c := fake.NewClientBuilder().WithScheme(snapScheme()).WithObjects(ns, pg).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Namespace); ok {
+					return stderrors.New("etcd timeout")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	h := &PreviewHandler{client: c, log: logr.Discard()}
+
+	if err := h.TeardownSnapshots(context.Background(), "myapp", "7"); err == nil {
+		t.Fatal("a transient namespace read error must be returned so the finalizer stays")
+	}
+	// The CNPG snapshot is still there: a retry will reap it.
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "postgres", Name: "postgres-preview-pr-7"}, pg.DeepCopy()); err != nil {
+		t.Errorf("cnpg snapshot should remain for the retry, got %v", err)
 	}
 }

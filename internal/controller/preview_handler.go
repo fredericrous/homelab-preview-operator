@@ -1362,11 +1362,16 @@ func (h *PreviewHandler) TeardownSnapshots(ctx context.Context, appName, prNumbe
 		return err
 	}
 	var prodNS corev1.Namespace
-	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err == nil {
-		// A failed Get leaves nothing to read the annotation from: as before, it is not an error.
-		return deleteClusterSnapshot(&prodNS, prNumber, deleteByGVK)
+	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err != nil {
+		// A namespace that is gone has no annotation to read: nothing more to tear down.
+		// Any other error is transient: return it so the reconcile retries and the
+		// finalizer stays until the CNPG snapshot can be located.
+		if errors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get namespace %s: %w", appName, err)
 	}
-	return nil
+	return deleteClusterSnapshot(&prodNS, prNumber, deleteByGVK)
 }
 
 // deleteClusterSnapshot deletes the CNPG preview snapshot from the cluster namespace
