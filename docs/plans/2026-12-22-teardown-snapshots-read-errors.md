@@ -25,3 +25,9 @@ other error is returned, so the reconcile requeues and the finalizer stays.
   absent: no error, config snapshot still deleted) and a transient-error test
   (interceptor fails Get on Namespace: error returned, CNPG snapshot kept).
 - Verify: `go test ./internal/controller/...`.
+
+## Verification
+- `go test ./internal/controller/` (234 s, ok): `TestTeardownSnapshotsNamespaceNotFound`
+  passes (no error, config snapshot deleted); `TestTeardownSnapshotsNamespaceReadError`
+  passes (error returned, CNPG snapshot kept); `TestTeardownSnapshots` unchanged and passing.
+- The caller returns the error before `RemoveFinalizer`; the ClusterRole grants `get` on namespaces.
