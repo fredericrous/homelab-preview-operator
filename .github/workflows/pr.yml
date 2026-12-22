@@ -95,8 +95,10 @@ jobs:
             ${{ runner.os }}-go-
 
       # A cold golangci-lint run type-checks every package and the whole module
-      # graph; the analysis cache turns that into a warm run. The key carries the
-      # pinned linter version, so a bump starts a fresh cache.
+      # graph; the analysis cache turns later pushes to the same PR into warm runs.
+      # GitHub scopes a cache saved by a PR run to that PR, so a PR's first run is
+      # still cold (hence the 10m lint timeout). The key carries the pinned
+      # linter version, so a bump starts a fresh cache.
       - name: Get golangci-lint version
         id: golangci
         run: echo "version=$(sed -n 's/^GOLANGCI_LINT_VERSION ?= //p' Makefile)" >> "$GITHUB_OUTPUT"

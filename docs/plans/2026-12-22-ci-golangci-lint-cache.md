@@ -12,7 +12,8 @@ ticket: homelab:follow-ups/t179-operator-ci-golangci-lint-cache
 
 A cold-cache `make lint` printed `0 issues.` but hit the Makefile's
 `--timeout 5m`. CI does not cache `~/.cache/golangci-lint`, so every PR run is
-cold. Cache it, and raise the timeout so a cold run still finishes inside it.
+cold. Cache it (it only warms later pushes to the same PR: GitHub scopes a PR run's
+cache to that PR, and no job on `main` saves one), and raise the timeout so a cold run still finishes inside it.
 
 ## Phases
 
@@ -27,4 +28,7 @@ No change to `.golangci.yml`, the linter pin, or source files.
 
 ## Verification
 
-`make lint` locally; the Validate PR run on the PR passes.
+`greenbelay quiet -- make lint` on a workstation with a cold golangci-lint
+cache (timeout 10m): exit 0 in 304.8 s, so the old 5m timeout was marginal.
+The Validate PR run on the PR is the CI check: lint time, the cache saved, and
+a second push restoring it (observed after the PR opens).
