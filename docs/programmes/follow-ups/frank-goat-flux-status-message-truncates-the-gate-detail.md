@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["homelab-preview-operator"]
 +++
@@ -24,3 +24,9 @@ One pull request that keeps the reason and the transition time in `status.messag
 
 - A test with a Flux message of at least 4096 bytes finds the transition time in `status.message`.
 - `go test ./internal/controller/...` passes.
+
+## Resolution
+
+gist: Not-Ready gate details now put reason, transition time and inconclusive clause before the Flux message.
+
+`notReadyDetail` builds every "preview Kustomization is not Ready" detail with the Flux message last, so `truncateMessage` cuts only that message's tail. The latched and both inconclusive details are covered by `TestReconcile_LongFluxMessageKeepsTheFixedParts`.

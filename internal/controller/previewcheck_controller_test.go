@@ -904,6 +904,83 @@ func TestReconcile_FailureSeenBeforeAnUnknownDeadlineIsFailed(t *testing.T) {
 	}
 }
 
+// A Flux message as long as the status cap must cost its own tail, not the
+// reason, the transition time or the inconclusive clause.
+func TestReconcile_LongFluxMessageKeepsTheFixedParts(t *testing.T) {
+	long := "flux-says " + strings.Repeat("x", maxCheckMessage)
+	const attempted = "main@sha1:abc123def456"
+	cases := map[string]struct {
+		reason    string
+		attempted string
+		latched   bool
+		want      string
+	}{
+		"latched failure": {"HealthCheckFailed", attempted, true,
+			"HealthCheckFailed (that Ready=False last transitioned at %s; Ready is Unknown between retries): flux-says "},
+		"not the PR's fault": {"ArtifactFailed", attempted, false,
+			"ArtifactFailed (inconclusive, not the PR's fault): flux-says "},
+		"another revision": {"HealthCheckFailed", "main@sha1:0000000feed", false,
+			`HealthCheckFailed (it attempted "main@sha1:0000000feed", not the requested revision "sha1:abc123def456"; inconclusive): flux-says `},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			check := newCheck(func(pc *previewv1.PreviewCheck) { pc.Spec.Revision = "sha1:abc123def456" })
+			ks := liveFailingShape(func(ks *kustomizev1.Kustomization) {
+				ks.Status.LastAttemptedRevision = tc.attempted
+				ks.Status.Conditions[0].Reason = tc.reason
+				ks.Status.Conditions[0].Message = long
+			})
+			f := newFixture(t, check, newPreviewNamespace(), ks, newAppService(), newPreviewConfig(nil))
+			f.reconcileN(3)
+
+			want := "preview Kustomization is not Ready: " + tc.want
+			if tc.latched {
+				got := f.get().Status.LastKustomizationFailure
+				if got == nil {
+					t.Fatal("no recorded failure")
+				}
+				want = strings.Replace(want, "%s", got.ObservedAt.UTC().Format(time.RFC3339), 1)
+				live := &kustomizev1.Kustomization{}
+				if err := f.cl.Get(context.Background(), types.NamespacedName{Namespace: testNS, Name: "preview-app-42"}, live); err != nil {
+					t.Fatal(err)
+				}
+				live.Status.Conditions[0].Status = metav1.ConditionUnknown
+				live.Status.Conditions[0].Reason = "Progressing"
+				if err := f.cl.Update(context.Background(), live); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.clock.SetTime(f.clock.Now().Add(31 * time.Minute))
+			f.reconcile()
+
+			pc := f.get()
+			wantPhase := previewv1.PreviewCheckExpired
+			if tc.latched {
+				wantPhase = previewv1.PreviewCheckFailed
+			}
+			if pc.Status.Phase != wantPhase {
+				t.Errorf("phase = %s, want %s", pc.Status.Phase, wantPhase)
+			}
+			msg := pc.Status.Message
+			if !strings.HasPrefix(msg, want) {
+				t.Errorf("message = %.300q, want prefix %q", msg, want)
+			}
+			if len(msg) != maxCheckMessage || !strings.HasSuffix(msg, "...") {
+				t.Errorf("len = %d, want the Flux message cut at %d", len(msg), maxCheckMessage)
+			}
+			found := false
+			for len(f.rec.Events) > 0 {
+				if e := <-f.rec.Events; strings.Contains(e, want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("no Event carries %q", want)
+			}
+		})
+	}
+}
+
 func TestReconcile_EmptyCVESetPassesWithoutCallingTheEnricher(t *testing.T) {
 	objects := happyObjects()
 	// Only non-CVE ids: posting an empty list would earn a 400 the ladder
@@ -1456,7 +1533,7 @@ func TestKustomizationSettled_ReadyConditionGeneration(t *testing.T) {
 	for name, attempted := range map[string]string{"other commit": "main@sha1:0000000feed", "none yet": ""} {
 		ks := liveFailingShape(func(ks *kustomizev1.Kustomization) { ks.Status.LastAttemptedRevision = attempted })
 		settled, reason, detail, readyFalse := kustomizationSettled(ks, "sha1:abc123def456")
-		if settled || readyFalse || reason != previewv1.ReasonKustomizationNotReady || !strings.Contains(detail, "(inconclusive)") {
+		if settled || readyFalse || reason != previewv1.ReasonKustomizationNotReady || !strings.Contains(detail, "; inconclusive): ") {
 			t.Errorf("%s: a failure of a revision that is not the PR's must stay inconclusive: %v/%v %s %q", name, settled, readyFalse, reason, detail)
 		}
 	}
