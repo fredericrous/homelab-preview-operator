@@ -915,12 +915,18 @@ func TestReconcile_LongFluxMessageKeepsTheFixedParts(t *testing.T) {
 		latched   bool
 		want      string
 	}{
-		"latched failure": {"HealthCheckFailed", attempted, true,
-			"HealthCheckFailed (that Ready=False last transitioned at %s; Ready is Unknown between retries): flux-says "},
-		"not the PR's fault": {"ArtifactFailed", attempted, false,
-			"ArtifactFailed (inconclusive, not the PR's fault): flux-says "},
-		"another revision": {"HealthCheckFailed", "main@sha1:0000000feed", false,
-			`HealthCheckFailed (it attempted "main@sha1:0000000feed", not the requested revision "sha1:abc123def456"; inconclusive): flux-says `},
+		"latched failure": {
+			reason: "HealthCheckFailed", attempted: attempted, latched: true,
+			want: "HealthCheckFailed (that Ready=False last transitioned at %s; Ready is Unknown between retries): flux-says ",
+		},
+		"not the PR's fault": {
+			reason: "ArtifactFailed", attempted: attempted,
+			want: "ArtifactFailed (inconclusive, not the PR's fault): flux-says ",
+		},
+		"another revision": {
+			reason: "HealthCheckFailed", attempted: "main@sha1:0000000feed",
+			want: `HealthCheckFailed (it attempted "main@sha1:0000000feed", not the requested revision "sha1:abc123def456"; inconclusive): flux-says `,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -970,12 +976,12 @@ func TestReconcile_LongFluxMessageKeepsTheFixedParts(t *testing.T) {
 			}
 			found := false
 			for len(f.rec.Events) > 0 {
-				if e := <-f.rec.Events; strings.Contains(e, want) {
+				if e := <-f.rec.Events; strings.HasPrefix(e, "Warning ") && strings.Contains(e, want) {
 					found = true
 				}
 			}
 			if !found {
-				t.Errorf("no Event carries %q", want)
+				t.Errorf("no Warning Event carries %q", want)
 			}
 		})
 	}

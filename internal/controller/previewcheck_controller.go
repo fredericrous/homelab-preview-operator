@@ -450,6 +450,7 @@ func readyConditionStale(ks *kustomizev1.Kustomization, ready *metav1.Condition)
 
 // notReadyDetail puts the Flux message last: it can be as long as the whole
 // status message cap, and truncateMessage cuts from the end.
+// An empty note adds no parenthesised clause.
 func notReadyDetail(reason, note, message string) string {
 	if note != "" {
 		note = " (" + note + ")"
