@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/frank-goat-flux-status-message-truncates-the-gate-detail
 ticket: homelab-preview-operator:follow-ups/frank-goat-flux-status-message-truncates-the-gate-detail
 repos: [homelab-preview-operator]
@@ -39,13 +39,20 @@ No change to `truncateMessage`, `maxCheckMessage` or `maxFailureMessageBytes`. N
 - Live inconclusive details put the fixed clause first: `preview Kustomization is not Ready: <reason> (inconclusive, not the PR's fault): <message>` and `preview Kustomization is not Ready: <reason> (it attempted "<attempted>", not the requested revision "<revision>"; inconclusive): <message>`. The plain live detail is unchanged.
 
 ## Phases
-- [ ] Phase 1 — in `internal/controller/previewcheck_controller.go` (`judgeKustomization`), move the parenthesised clause before the Flux message, and in `kustomizationReadyFalse` move both inconclusive clauses before it; in `internal/controller/previewcheck_controller_test.go`, add a test that runs the latched path with a Ready=False message of at least 4096 bytes and asserts `Status.Message` contains the reason and `that Ready=False last transitioned at <RFC3339>`, and that the phase is Failed, the start of the Flux message follows `between retries): `, and `Status.Message` is exactly `maxCheckMessage` bytes ending in `...`, and that the recorded Warning Event contains the transition time; and for each of the two inconclusive details, a case with an equally long message asserting the clause survives in `Status.Message`.
+- [x] Phase 1 — in `internal/controller/previewcheck_controller.go` (`judgeKustomization`), move the parenthesised clause before the Flux message, and in `kustomizationReadyFalse` move both inconclusive clauses before it; in `internal/controller/previewcheck_controller_test.go`, add a test that runs the latched path with a Ready=False message of at least 4096 bytes and asserts `Status.Message` contains the reason and `that Ready=False last transitioned at <RFC3339>`, and that the phase is Failed, the start of the Flux message follows `between retries): `, and `Status.Message` is exactly `maxCheckMessage` bytes ending in `...`, and that the recorded Warning Event contains the transition time; and for each of the two inconclusive details, a case with an equally long message asserting the clause survives in `Status.Message`.
 
 ## Verification
-- The new tests before the controller edit → fail on the missing transition time and clauses.
-- After the edit, `go test ./internal/controller/... -count=1` (with envtest assets) → exit 0.
-- `go build ./... && go vet ./...` → exit 0.
-- `make lint` (pinned golangci-lint, as CI runs it) → exit 0.
+- New tests before the controller edit → all three long-message cases failed (message began `...HealthCheckFailed: flux-says xxx`, no clause), as did both `; inconclusive): ` cases of the existing test.
+- After the edit, `go test ./internal/controller/... -count=1` (envtest assets) → `ok`.
+- Long Ready=False message (over 4096 bytes), latched → test passed: `status.message` starts `preview Kustomization is not Ready: HealthCheckFailed (that Ready=False last transitioned at <time>; Ready is Unknown between retries): flux-says `, is 4096 bytes, ends `...`.
+- `go build ./...`, `go vet ./...`, `make lint` → each exit 0.
+
+## Implementation review
+- implementation-review: approve-with-changes, Delta approve-with-changes; plan results and status fixed here, Warning prefix fixed (86k+40k, 59s).
+- backend: approve (66k, 21s). lang:go: approve-with-changes, then approve; comment and keyed cases fixed (45k+12k, 28s).
+
+## Outcome
+Every "not Ready" gate detail puts the reason and its clause before the Flux message.
 
 ## Full reviews (reference)
 
