@@ -894,6 +894,12 @@ func TestReconcile_FailureSeenBeforeAnUnknownDeadlineIsFailed(t *testing.T) {
 			if pc := f.get(); pc.Status.Phase != tc.want {
 				t.Errorf("phase = %s, want %s (message %q)", pc.Status.Phase, tc.want, pc.Status.Message)
 			}
+			if tc.want == previewv1.PreviewCheckFailed {
+				want := "that Ready=False last transitioned at " + got.ObservedAt.UTC().Format(time.RFC3339)
+				if msg := f.get().Status.Message; !strings.Contains(msg, want) {
+					t.Errorf("message = %q, want it to contain %q", msg, want)
+				}
+			}
 		})
 	}
 }
