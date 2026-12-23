@@ -392,8 +392,8 @@ func judgeKustomization(pc *previewv1.PreviewCheck, ks *kustomizev1.Kustomizatio
 	} else if !settled && pastDeadline {
 		if failure := latchedFailure(pc.Status.LastKustomizationFailure, ks, revision); failure != nil {
 			readyFalse = true
-			detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s (that Ready=False last transitioned at %s; Ready is Unknown between retries)",
-				failure.Reason, failure.Message, failure.ObservedAt.UTC().Format(time.RFC3339))
+			detail = notReadyDetail(failure.Reason, fmt.Sprintf("that Ready=False last transitioned at %s; Ready is Unknown between retries",
+				failure.ObservedAt.UTC().Format(time.RFC3339)), failure.Message)
 		}
 	}
 	return settled, reason, detail, readyFalse
@@ -448,21 +448,30 @@ func readyConditionStale(ks *kustomizev1.Kustomization, ready *metav1.Condition)
 	return ""
 }
 
+// notReadyDetail puts the Flux message last: it can be as long as the whole
+// status message cap, and truncateMessage cuts from the end.
+// An empty note adds no parenthesised clause.
+func notReadyDetail(reason, note, message string) string {
+	if note != "" {
+		note = " (" + note + ")"
+	}
+	return fmt.Sprintf("preview Kustomization is not Ready: %s%s: %s", reason, note, message)
+}
+
 // kustomizationReadyFalse judges a Ready=False condition at the current generation.
 func kustomizationReadyFalse(ks *kustomizev1.Kustomization, ready *metav1.Condition, revision string) (settled bool, reason, detail string, readyFalse bool) {
-	detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s", ready.Reason, ready.Message)
 	// A failed verdict closes the PR. A source or dependency that is not
 	// there is not the PR's fault: inconclusive.
 	if ready.Reason == meta.DependencyNotReadyReason || ready.Reason == meta.ArtifactFailedReason {
-		return false, previewv1.ReasonKustomizationNotReady, detail + " (inconclusive, not the PR's fault)", false
+		return false, previewv1.ReasonKustomizationNotReady, notReadyDetail(ready.Reason, "inconclusive, not the PR's fault", ready.Message), false
 	}
 	// The generation names the spec, not the commit: a failure judges the
 	// PR only when Flux attempted the PR's own revision.
 	if revision != "" && !strings.HasSuffix(ks.Status.LastAttemptedRevision, revision) {
-		return false, previewv1.ReasonKustomizationNotReady,
-			fmt.Sprintf("%s; it attempted %q, not the requested revision %q (inconclusive)", detail, ks.Status.LastAttemptedRevision, revision), false
+		note := fmt.Sprintf("it attempted %q, not the requested revision %q; inconclusive", ks.Status.LastAttemptedRevision, revision)
+		return false, previewv1.ReasonKustomizationNotReady, notReadyDetail(ready.Reason, note, ready.Message), false
 	}
-	return false, previewv1.ReasonKustomizationNotReady, detail, true
+	return false, previewv1.ReasonKustomizationNotReady, notReadyDetail(ready.Reason, "", ready.Message), true
 }
 
 // kustomizationFailure records a Ready=False that kustomizationSettled judged
