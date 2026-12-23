@@ -421,7 +421,7 @@ type KustomizationFailure struct {
 	Reason string `json:"reason"`
 	// +optional
 	Message string `json:"message,omitempty"`
-	// ObservedAt is when the operator saw it.
+	// ObservedAt is the last transition time of the Ready=False condition.
 	ObservedAt metav1.Time `json:"observedAt"`
 }
 

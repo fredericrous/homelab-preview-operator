@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["homelab-preview-operator"]
 +++
@@ -27,3 +27,8 @@ One pull request that rewords the field doc and the gate detail as the Ready con
 - Neither "when the operator saw it" nor "last seen" describes this value in the doc, the gate detail or the CRDs.
 - `make manifests` leaves the tree clean, and the chart CRD matches `config/crd/bases`.
 - The backend and `lang:go` reviews passed.
+
+## Resolution
+gist: the ObservedAt doc, CRDs and gate detail now call the value the Ready=False condition's last transition time.
+
+Plan: `docs/plans/2026-12-23-reword-observedat-doc.md`. Backend, `lang:go` and implementation reviews passed. No release: the new text reaches the cluster with the next one.

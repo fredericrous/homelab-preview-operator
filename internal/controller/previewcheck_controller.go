@@ -392,7 +392,7 @@ func judgeKustomization(pc *previewv1.PreviewCheck, ks *kustomizev1.Kustomizatio
 	} else if !settled && pastDeadline {
 		if failure := latchedFailure(pc.Status.LastKustomizationFailure, ks, revision); failure != nil {
 			readyFalse = true
-			detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s (last seen %s; Ready is Unknown between retries)",
+			detail = fmt.Sprintf("preview Kustomization is not Ready: %s: %s (that Ready=False last transitioned at %s; Ready is Unknown between retries)",
 				failure.Reason, failure.Message, failure.ObservedAt.UTC().Format(time.RFC3339))
 		}
 	}
