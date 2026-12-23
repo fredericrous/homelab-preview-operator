@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/oval-brick-reword-the-observedat-doc-and-gate-detail
 ticket: homelab-preview-operator:follow-ups/oval-brick-reword-the-observedat-doc-and-gate-detail
 repos: [homelab-preview-operator]
@@ -40,13 +40,22 @@ No change to the field name, its JSON key, its value, or any behaviour. No relea
 - Gate detail for a latched failure: `preview Kustomization is not Ready: <reason>: <message> (that Ready=False last transitioned at <RFC3339>; Ready is Unknown between retries)`.
 
 ## Phases
-- [ ] Phase 1 — reword both and regenerate the base CRD with `make manifests`, then copy it over the chart's CRD (`make manifests` does not write the chart): `api/v1/previewcheck_types.go`, `internal/controller/previewcheck_controller.go`, `config/crd/bases/preview.homelab.io_previewchecks.yaml`, `chart/homelab-preview-operator/crds/preview.homelab.io_previewchecks.yaml`; in `internal/controller/previewcheck_controller_test.go`, have the "same generation and revision" case of `TestReconcile_FailureSeenBeforeAnUnknownDeadlineIsFailed` assert that `Status.Message` contains `last transitioned at ` followed by `got.ObservedAt.UTC().Format(time.RFC3339)`
+- [x] Phase 1 — reword both and regenerate the base CRD with `make manifests`, then copy it over the chart's CRD (`make manifests` does not write the chart): `api/v1/previewcheck_types.go`, `internal/controller/previewcheck_controller.go`, `config/crd/bases/preview.homelab.io_previewchecks.yaml`, `chart/homelab-preview-operator/crds/preview.homelab.io_previewchecks.yaml`; in `internal/controller/previewcheck_controller_test.go`, have the "same generation and revision" case of `TestReconcile_FailureSeenBeforeAnUnknownDeadlineIsFailed` assert that `Status.Message` contains `last transitioned at ` followed by `got.ObservedAt.UTC().Format(time.RFC3339)`
 
 ## Verification
-- After the commit, `make manifests generate && test -z "$(git status --porcelain)"` exits 0, and `cmp` of the two CRD files exits 0.
-- `grep -rn "last seen\|when the operator saw" api internal config chart` prints nothing.
-- `go build ./...` and `go test ./internal/controller/` pass.
-- `grep -rn "is the last transition time of the Ready=False\|that Ready=False last transitioned at" api internal config chart` prints four lines: the Go type, the two CRDs and the controller.
+- `make manifests generate && test -z "$(git status --porcelain)"` after the code commit → exit 0; `cmp` of the two CRD files → exit 0.
+- `grep -rn "last seen\|when the operator saw" api internal config chart` → prints nothing.
+- `go build ./...` and `go test ./internal/controller/ -count=1` → exit 0, `ok` in 17.8s with envtest assets.
+- The new assertion, before the controller edit → failed, the message ending `(last seen 2026-12-23T08:16:33Z; Ready is Unknown between retries)`; after it → passes.
+- The positive grep for both new sentences, with `--exclude='*_test.go'` → four lines: Go type, two CRDs, controller (a fifth, without the exclude, is the test assertion).
+
+## Implementation review
+- implementation-review: approve-with-changes, fixed: grep count, observed results, ticked phase (78k, 62s).
+- deliberate: the decisions pack refresh rides this branch (`guidance.generated-block-rides-the-change`).
+- backend: approve (52k, 55s). lang:go: approve (44k, 43s).
+
+## Outcome
+Both CRD descriptions and the gate detail now name the Ready=False condition's last transition time. Not done: a Flux message near 4096 bytes truncates the detail's suffix (predates this change).
 
 ## Full reviews (reference)
 
