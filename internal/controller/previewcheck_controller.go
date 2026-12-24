@@ -901,11 +901,13 @@ func requeueLadder(elapsed time.Duration) time.Duration {
 	}
 }
 
+// truncateMessage caps s at max bytes. ToValidUTF8 drops the character the
+// byte cut may have split.
 func truncateMessage(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max-3] + "..."
+	return strings.ToValidUTF8(s[:max-3], "") + "..."
 }
 
 // metricApp keeps the cardinality of the metrics bounded and predictable.

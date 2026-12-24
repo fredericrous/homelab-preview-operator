@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -982,6 +983,72 @@ func TestReconcile_LongFluxMessageKeepsTheFixedParts(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("no Warning Event carries %q", want)
+			}
+		})
+	}
+}
+
+func TestTruncateMessage_CutsOnARuneBoundary(t *testing.T) {
+	const limit = 32
+	for _, char := range []string{"x", "é", "€", "🚀"} {
+		for pad := range len(char) {
+			t.Run(fmt.Sprintf("%s after %d bytes", char, pad), func(t *testing.T) {
+				in := strings.Repeat("a", pad) + strings.Repeat(char, limit+1)
+				got := truncateMessage(in, limit)
+				if !utf8.ValidString(got) {
+					t.Errorf("truncateMessage = %q, want valid UTF-8", got)
+				}
+				if len(got) < limit-3 || len(got) > limit {
+					t.Errorf("len = %d, want %d to %d", len(got), limit-3, limit)
+				}
+				kept, cut := strings.CutSuffix(got, "...")
+				if !cut || !strings.HasPrefix(in, kept) {
+					t.Errorf("truncateMessage = %q, want a prefix of the input and an ellipsis", got)
+				}
+				if whole := truncateMessage(in, len(in)); whole != in {
+					t.Errorf("at the cap: truncateMessage = %q, want %q unchanged", whole, in)
+				}
+			})
+		}
+	}
+}
+
+// Storing the status as JSON turns each byte of a split character into U+FFFD,
+// so a bad cut shows as a replacement character, never as invalid UTF-8. For
+// each field, one of the three offsets lands on a boundary and two split a "€".
+func TestReconcile_LongMultibyteFluxMessageIsNotSplit(t *testing.T) {
+	for pad := range len("€") {
+		t.Run(fmt.Sprintf("after %d bytes", pad), func(t *testing.T) {
+			check := newCheck(func(pc *previewv1.PreviewCheck) { pc.Spec.Revision = "sha1:abc123def456" })
+			ks := liveFailingShape(func(ks *kustomizev1.Kustomization) {
+				ks.Status.Conditions[0].Message = strings.Repeat("a", pad) + strings.Repeat("€", maxCheckMessage)
+			})
+			f := newFixture(t, check, newPreviewNamespace(), ks, newAppService(), newPreviewConfig(nil))
+			f.reconcileN(3)
+
+			failure := f.get().Status.LastKustomizationFailure
+			if failure == nil {
+				t.Fatal("no recorded failure")
+			}
+			f.clock.SetTime(f.clock.Now().Add(31 * time.Minute))
+			f.reconcile()
+
+			for _, stored := range []struct {
+				field, message string
+				limit          int
+			}{
+				{"lastKustomizationFailure.message", failure.Message, maxFailureMessageBytes},
+				{"status.message", f.get().Status.Message, maxCheckMessage},
+			} {
+				if !strings.HasSuffix(stored.message, "€...") {
+					t.Errorf("%s ends %q, want the Flux message cut after a whole character", stored.field, stored.message[max(0, len(stored.message)-12):])
+				}
+				if strings.ContainsRune(stored.message, utf8.RuneError) {
+					t.Errorf("%s holds U+FFFD: a character was split", stored.field)
+				}
+				if len(stored.message) > stored.limit {
+					t.Errorf("%s is %d bytes, over the cap of %d", stored.field, len(stored.message), stored.limit)
+				}
 			}
 		})
 	}

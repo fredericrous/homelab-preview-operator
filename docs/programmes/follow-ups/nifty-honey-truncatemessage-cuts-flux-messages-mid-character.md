@@ -1,7 +1,7 @@
 +++
 type = "task"
 mode = "afk"
-status = "open"
+status = "closed"
 blocked_by = []
 repos = ["homelab-preview-operator"]
 +++
@@ -19,3 +19,9 @@ repos = ["homelab-preview-operator"]
 ## Answer looks like
 
 `truncateMessage` never returns a split UTF-8 sequence and still returns at most the byte cap, with a test feeding a multibyte message over the cap and asserting `utf8.ValidString` on the result. `go test ./internal/controller/...` passes.
+
+## Resolution
+
+gist: `truncateMessage` now drops the character a byte cut would split, so stored messages stay whole and within the cap.
+
+`truncateMessage` passes the cut text through `strings.ToValidUTF8`. In the stored status the old bug never showed as invalid UTF-8: JSON turns each split byte into U+FFFD, which also pushed the message over its cap. `TestReconcile_LongMultibyteFluxMessageIsNotSplit` therefore asserts no U+FFFD and the cap on both stored fields; `TestTruncateMessage_CutsOnARuneBoundary` asserts `utf8.ValidString` on the result itself.
