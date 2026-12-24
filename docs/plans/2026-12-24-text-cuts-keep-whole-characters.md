@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/mossy-lodge-other-text-cuts-split-utf-8-characters
 ticket: homelab-preview-operator:follow-ups/mossy-lodge-other-text-cuts-split-utf-8-characters
 repos: [homelab-preview-operator]
@@ -11,7 +11,7 @@ plan-id: p-01MAK6JFKNE38CXYYBX8R7PHZY
 ## Review panel
 
 👉 **Decide:** none — approve if dropping the cut character is better than splitting it.
-📍 homelab-preview-operator · 1 phase · next: Phase 1. Panel: backend, lang:go, tui, unix (sonnet).
+📍 homelab-preview-operator · 1 phase · Phase 1 shipped · next: none. Panel: backend, lang:go, tui, unix (sonnet).
 **Changed by review:** Goal narrowed to the helpers' own cuts; log reader named out of scope; exact output for the split-input case.
 **Verdicts:** 4 approve-with-changes; round 2: 4 approve; 0 carried; words 526 → 583 (×1.11); remove 0, merge 0.
 
@@ -49,12 +49,23 @@ The standard library's `ToValidUTF8` (`strings`, `bytes`) does the work, as in `
 
 ## Verification
 - New tests before the four edits → each fails with invalid UTF-8 on the offsets that split a character → each failed on 6 offsets (`truncate` returned `"…€\xe2\x82..."`), and the split-input case of `TruncateLogTail` failed too.
+- `truncate`, 33 `€` at cap 32 → 10 whole `€` and `...` → `"€€€€€€€€€€..."`.
+- `statusError`, 200 `€` at cap 512 → 170 whole `€` → 510 bytes, ending `"€€"`.
+- `TruncateLogTail`, 33 `€` at cap 32 → `...\n` and 10 whole `€` → `"...\n€€€€€€€€€€"`.
+- `checkRunFor`, a log tail of 3000 `€` at cap 8192 → 2730 whole `€` in the fence → 8190 bytes, starting `"€€"`.
 - After the edits, `go test ./... -count=1` with the envtest assets → every package `ok` → all 5 packages with tests `ok`.
 - `go build ./...`, `go vet ./...`, `make lint` → each exits 0 → each exited 0, lint reports 0 issues.
 
 ## Decision log
 - 2026-12-24 — the ticket's "stays within its byte cap" is read as the cap on the kept input, since `truncate` and `TruncateLogTail` have always added their ellipsis on top of it and an existing test allows it.
 - 2026-12-24 — the branch also refreshes the generated block of `AGENTS.md`, in its own commit, because a stale block rides the next task branch.
+
+## Implementation review
+- implementation-review: approve-with-changes; concrete output per helper and the closed status recorded here (85k, 38 s, opus).
+- backend: approve (57k, 18 s, sonnet). lang:go: approve (52k, 14 s, sonnet).
+
+## Outcome
+Error snippets, stored log tails and check run text that these helpers cut now begin and end on a whole character.
 
 ## Full reviews (reference)
 
