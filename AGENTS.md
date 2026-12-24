@@ -29,7 +29,9 @@ suite runs). A bare `git push` whose push gates have not run on its tree is
 refused at once (`greengate.pushGates refuse`, the default): run `greengate land`, or
 `greengate rehearse --wait` (or `greengate run --stamp`) first and push again. Push a
 release tag with `greengate land --tag <name>`: it runs the release audits on the
-tagged commit first, which a branch rehearsal never does. Where
+tagged commit first, which a branch rehearsal never does, and refuses a `v*`
+tag off the default branch's first-parent line (tag the merge commit; override:
+`greengate.releaseBranch`). Where
 `greengate.rehearseOnCommit` is on, every commit already starts that rehearsal in
 the background and `--wait` only follows it. Give these commands the
 longest timeout your tooling allows, never its default: here a check is
