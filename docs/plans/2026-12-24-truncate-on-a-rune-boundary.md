@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/nifty-honey-truncatemessage-cuts-flux-messages-mid-character
 ticket: homelab-preview-operator:follow-ups/nifty-honey-truncatemessage-cuts-flux-messages-mid-character
 repos: [homelab-preview-operator]
@@ -11,7 +11,7 @@ plan-id: p-01MAK0HN3M6QJYBDR0MJV1VNX0
 ## Review panel
 
 👉 **Decide:** none — approve if a dropped partial character is better than U+FFFD.
-📍 homelab-preview-operator · 1 phase · next: Phase 1. Panel: backend, lang:go, tui, unix (sonnet).
+📍 homelab-preview-operator · 1 phase · Phase 1 shipped · next: none. Panel: backend, lang:go, tui, unix (sonnet).
 **Changed by review:** reconcile test asserts no U+FFFD and the cap, since JSON hides split bytes; stricter table test.
 **Verdicts:** 4 approve-with-changes; round 2: 4 approve; 0 carried; words 316 → 398 (×1.26, fixes of an unverifiable test).
 
@@ -41,12 +41,23 @@ No change to the caps, to the `...` suffix, or to the other packages' own trunca
 The standard library's `strings.ToValidUTF8` does the work; no hand-written rune loop. On input that is already invalid UTF-8 it also drops the invalid bytes, which a status string must not hold anyway.
 
 ## Phases
-- [ ] Phase 1 — in `internal/controller/previewcheck_controller.go`, make `truncateMessage` return `strings.ToValidUTF8(s[:max-3], "") + "..."`, which drops the partial character the cut leaves; in `internal/controller/previewcheck_controller_test.go`, add a table test over the byte offsets of 2-, 3- and 4-byte characters asserting `utf8.ValidString`, a length from `max-3` to `max` bytes, the `...` suffix, that the text before it is a prefix of the input, and that an input within the cap comes back unchanged, and a reconcile test that feeds an over-cap multibyte Flux message (repeated `€`, run with 0, 1 and 2 leading pad bytes so the cut splits a character whatever the prefix length) and asserts, on the stored `Status.Message` and on `LastKustomizationFailure.Message`, that there is no `utf8.RuneError` and that `len` is within the cap. `utf8.ValidString` alone cannot fail there: the client's JSON round-trip replaces invalid bytes with U+FFFD.
+- [x] Phase 1 — in `internal/controller/previewcheck_controller.go`, make `truncateMessage` return `strings.ToValidUTF8(s[:max-3], "") + "..."`, which drops the partial character the cut leaves; in `internal/controller/previewcheck_controller_test.go`, add a table test over the byte offsets of 2-, 3- and 4-byte characters asserting `utf8.ValidString`, a length from `max-3` to `max` bytes, the `...` suffix, that the text before it is a prefix of the input, and that an input within the cap comes back unchanged, and a reconcile test that feeds an over-cap multibyte Flux message (repeated `€`, run with 0, 1 and 2 leading pad bytes so the cut splits a character whatever the prefix length) and asserts, on the stored `Status.Message` and on `LastKustomizationFailure.Message`, that there is no `utf8.RuneError` and that `len` is within the cap. `utf8.ValidString` alone cannot fail there: the client's JSON round-trip replaces invalid bytes with U+FFFD.
 
 ## Verification
-- New tests before the controller edit → the table test fails with invalid UTF-8; the reconcile test fails on U+FFFD and a length over the cap.
-- After the edit, `go test ./internal/controller/... -count=1` → `ok`.
-- `go build ./...`, `go vet ./...`, `make lint` → each exits 0.
+- New tests before the controller edit → the table test failed with invalid UTF-8 (`"...€\xe2\x82..."`) on the 6 offsets that split a character; the reconcile test failed on all 3 offsets (U+FFFD in a stored message, 4098 or 4100 bytes).
+- Ready=False message of 4096 `€` (12288 bytes), reconciled → expected `lastKustomizationFailure.message` whole and at most 4096 bytes → 4095 bytes ending `€€...`, no U+FFFD (before the fix: 4098 bytes ending in U+FFFD and `...`). `status.message` → 4096 bytes, same ending.
+- After the edit, `go test ./internal/controller/... -count=1` (envtest assets) → `ok`.
+- `go build ./...`, `go vet ./...`, `make lint` → each exited 0.
+
+## Decision log
+- 2026-12-24 — the branch also refreshes `.adr/packs/decisions.pack` with `greentopo add`, in its own commit, because a vendored pack that is behind rides the next task branch.
+
+## Implementation review
+- implementation-review: approve-with-changes; concrete stored value and the pack refresh recorded here (76k, 25s).
+- backend: approve (58k, 23s). lang:go: approve (41k, 23s).
+
+## Outcome
+A Flux message cut at the cap ends on a whole character, in the recorded failure and in `status.message`.
 
 ## Full reviews (reference)
 
