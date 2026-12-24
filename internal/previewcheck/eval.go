@@ -410,7 +410,7 @@ func TruncateLogTail(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	cut := s[len(s)-maxBytes:]
+	cut := strings.ToValidUTF8(s[len(s)-maxBytes:], "")
 	if nl := strings.IndexByte(cut, '\n'); nl >= 0 && nl < len(cut)-1 {
 		cut = cut[nl+1:]
 	}
