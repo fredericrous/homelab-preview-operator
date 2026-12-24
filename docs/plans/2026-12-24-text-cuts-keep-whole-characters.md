@@ -41,19 +41,20 @@ No change to the caps, to the added `...`, `...\n` and code fences, or to where 
 The standard library's `ToValidUTF8` (`strings`, `bytes`) does the work, as in `truncateMessage`; no hand-written rune loop and no shared helper for a one-line call. When a cut text already held invalid bytes, those are dropped too. That is wanted: the pod log reader's own byte limit can split the last character of a log, and a single-container log that hits this limit is normally over the cap of `TruncateLogTail`.
 
 ## Phases
-- [ ] Phase 1 — four edits, each with a table test over 1-, 2-, 3- and 4-byte characters (`x`, `é`, `€`, `🚀`) and every byte offset of the cut inside the character. Each test asserts `utf8.ValidString`, the byte cap with a lower bound of 3 bytes less, and that the kept text is a prefix (or suffix) of the input.
+- [x] Phase 1 — four edits, each with a table test over 1-, 2-, 3- and 4-byte characters (`x`, `é`, `€`, `🚀`) and every byte offset of the cut inside the character. Each test asserts `utf8.ValidString`, the byte cap with a lower bound of 3 bytes less, and that the kept text is a prefix (or suffix) of the input.
   - `internal/enrichment/client.go`: `truncate` returns `strings.ToValidUTF8(s[:n], "") + "..."`; test in `internal/enrichment/client_test.go`.
   - `internal/githubapp/client.go`: `statusError` cuts with `bytes.ToValidUTF8(snippet[:errBodyLimit], nil)`; test in `internal/githubapp/client_test.go`.
   - `internal/previewcheck/eval.go`: `TruncateLogTail` cuts with `strings.ToValidUTF8(s[len(s)-maxBytes:], "")`; test in `internal/previewcheck/eval_test.go`, on single-line input so the line search cannot hide the split, plus one case where the input itself ends in a split character, asserted against its exact expected output (`...\n` and the kept tail without the trailing partial bytes) instead of the suffix and lower-bound checks.
   - `internal/controller/migrationcheck_report.go`: `checkRunFor` cuts the tail with `strings.ToValidUTF8(tail[len(tail)-checkRunTextBytes:], "")`; test in `internal/controller/migrationcheck_probe_test.go` through `checkRunFor`, on the text inside the code fence.
 
 ## Verification
-- New tests before the four edits → each fails with invalid UTF-8 on the offsets that split a character.
-- After the edits, `go test ./... -count=1` with the envtest assets → every package `ok`.
-- `go build ./...`, `go vet ./...`, `make lint` → each exits 0.
+- New tests before the four edits → each fails with invalid UTF-8 on the offsets that split a character → each failed on 6 offsets (`truncate` returned `"…€\xe2\x82..."`), and the split-input case of `TruncateLogTail` failed too.
+- After the edits, `go test ./... -count=1` with the envtest assets → every package `ok` → all 5 packages with tests `ok`.
+- `go build ./...`, `go vet ./...`, `make lint` → each exits 0 → each exited 0, lint reports 0 issues.
 
 ## Decision log
 - 2026-12-24 — the ticket's "stays within its byte cap" is read as the cap on the kept input, since `truncate` and `TruncateLogTail` have always added their ellipsis on top of it and an existing test allows it.
+- 2026-12-24 — the branch also refreshes the generated block of `AGENTS.md`, in its own commit, because a stale block rides the next task branch.
 
 ## Full reviews (reference)
 
