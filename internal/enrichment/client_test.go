@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fredericrous/homelab-preview-operator/internal/previewcheck"
 )
@@ -309,5 +311,30 @@ func TestLookup_UnusableAnswersAreNotMemoised(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Errorf("calls = %d, want 2: a usable answer must be memoised", calls)
+	}
+}
+
+func TestTruncate_CutsOnARuneBoundary(t *testing.T) {
+	const limit = 32
+	for _, char := range []string{"x", "é", "€", "🚀"} {
+		for pad := range len(char) {
+			t.Run(fmt.Sprintf("%s after %d bytes", char, pad), func(t *testing.T) {
+				in := strings.Repeat("a", pad) + strings.Repeat(char, limit+1)
+				got := truncate(in, limit)
+				if !utf8.ValidString(got) {
+					t.Errorf("truncate = %q, want valid UTF-8", got)
+				}
+				kept, cut := strings.CutSuffix(got, "...")
+				if !cut || !strings.HasPrefix(in, kept) {
+					t.Errorf("truncate = %q, want a prefix of the input and an ellipsis", got)
+				}
+				if len(kept) < limit-3 || len(kept) > limit {
+					t.Errorf("kept %d bytes, want %d to %d", len(kept), limit-3, limit)
+				}
+				if whole := truncate(in, len(in)); whole != in {
+					t.Errorf("at the cap: truncate = %q, want %q unchanged", whole, in)
+				}
+			})
+		}
 	}
 }

@@ -1,8 +1,10 @@
 package previewcheck
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -317,4 +319,38 @@ func TestTruncateLogTail(t *testing.T) {
 	if !strings.HasSuffix(got, "a\n") {
 		t.Errorf("tail must keep the end of the log, got %q", got)
 	}
+}
+
+func TestTruncateLogTail_CutsOnARuneBoundary(t *testing.T) {
+	const limit = 32
+	// Single-line input, so the search for the next line cannot hide a split.
+	for _, char := range []string{"x", "é", "€", "🚀"} {
+		for pad := range len(char) {
+			t.Run(fmt.Sprintf("%s before %d bytes", char, pad), func(t *testing.T) {
+				in := strings.Repeat(char, limit+1) + strings.Repeat("a", pad)
+				got := TruncateLogTail(in, limit)
+				if !utf8.ValidString(got) {
+					t.Errorf("TruncateLogTail = %q, want valid UTF-8", got)
+				}
+				kept, cut := strings.CutPrefix(got, "...\n")
+				if !cut || !strings.HasSuffix(in, kept) {
+					t.Errorf("TruncateLogTail = %q, want an ellipsis and a suffix of the input", got)
+				}
+				if len(kept) < limit-3 || len(kept) > limit {
+					t.Errorf("kept %d bytes, want %d to %d", len(kept), limit-3, limit)
+				}
+				if whole := TruncateLogTail(in, len(in)); whole != in {
+					t.Errorf("at the cap: TruncateLogTail = %q, want %q unchanged", whole, in)
+				}
+			})
+		}
+	}
+
+	t.Run("input ending in a split character", func(t *testing.T) {
+		in := strings.Repeat("a", limit+1) + "€"[:2]
+		want := "...\n" + strings.Repeat("a", limit-2)
+		if got := TruncateLogTail(in, limit); got != want {
+			t.Errorf("TruncateLogTail = %q, want %q", got, want)
+		}
+	})
 }

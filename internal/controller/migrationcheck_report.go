@@ -129,7 +129,7 @@ func checkRunFor(mc *previewv1.MigrationCheck, now time.Time) githubapp.CheckRun
 	run.Summary = summary.String()
 	if tail != "" {
 		if len(tail) > checkRunTextBytes {
-			tail = tail[len(tail)-checkRunTextBytes:]
+			tail = strings.ToValidUTF8(tail[len(tail)-checkRunTextBytes:], "")
 		}
 		run.Text = "```\n" + tail + "\n```"
 	}

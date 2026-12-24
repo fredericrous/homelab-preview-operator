@@ -277,7 +277,7 @@ func redactURL(url string) string {
 func statusError(status int, body []byte) error {
 	snippet := body
 	if len(snippet) > errBodyLimit {
-		snippet = snippet[:errBodyLimit]
+		snippet = bytes.ToValidUTF8(snippet[:errBodyLimit], nil)
 	}
 	return fmt.Errorf("unexpected status %d: %s", status, strings.TrimSpace(string(snippet)))
 }

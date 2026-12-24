@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -467,5 +468,26 @@ func TestInstallationTokenConcurrent(t *testing.T) {
 	// is allowed; what matters is that it never deadlocks or corrupts.
 	if got, err := c.InstallationToken(context.Background(), cr); err != nil || got != "ghs-token" {
 		t.Fatalf("InstallationToken = %q, %v", got, err)
+	}
+}
+
+func TestStatusError_CutsOnARuneBoundary(t *testing.T) {
+	for _, char := range []string{"x", "é", "€", "🚀"} {
+		for pad := range len(char) {
+			t.Run(fmt.Sprintf("%s after %d bytes", char, pad), func(t *testing.T) {
+				in := strings.Repeat("a", pad) + strings.Repeat(char, errBodyLimit+1)
+				got := statusError(http.StatusBadGateway, []byte(in)).Error()
+				if !utf8.ValidString(got) {
+					t.Errorf("statusError = %q, want valid UTF-8", got)
+				}
+				kept, found := strings.CutPrefix(got, "unexpected status 502: ")
+				if !found || !strings.HasPrefix(in, kept) {
+					t.Errorf("statusError = %q, want the status and a prefix of the body", got)
+				}
+				if len(kept) < errBodyLimit-3 || len(kept) > errBodyLimit {
+					t.Errorf("kept %d bytes, want %d to %d", len(kept), errBodyLimit-3, errBodyLimit)
+				}
+			})
+		}
 	}
 }

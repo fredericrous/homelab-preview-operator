@@ -3,9 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -578,6 +580,32 @@ func TestCheckRunFor_Mapping(t *testing.T) {
 		}
 		if (run.CompletedAt != nil) != (c.wantStatus == "completed") {
 			t.Errorf("%s: completedAt presence wrong", c.phase)
+		}
+	}
+}
+
+func TestCheckRunFor_CutsOnARuneBoundary(t *testing.T) {
+	for _, char := range []string{"x", "é", "€", "🚀"} {
+		for pad := range len(char) {
+			t.Run(fmt.Sprintf("%s before %d bytes", char, pad), func(t *testing.T) {
+				in := strings.Repeat(char, checkRunTextBytes+1) + strings.Repeat("a", pad)
+				mc := readyCheck(func(mc *previewv1.MigrationCheck) {
+					mc.Spec.Report = &previewv1.MigrationReport{}
+					mc.Status.Message = "probe failed\n" + in
+				})
+				got := checkRunFor(mc, time.Now()).Text
+				if !utf8.ValidString(got) {
+					t.Errorf("Text is not valid UTF-8")
+				}
+				fenced, opened := strings.CutPrefix(got, "```\n")
+				kept, closed := strings.CutSuffix(fenced, "\n```")
+				if !opened || !closed || !strings.HasSuffix(in, kept) {
+					t.Errorf("Text is not a fenced suffix of the log tail")
+				}
+				if len(kept) < checkRunTextBytes-3 || len(kept) > checkRunTextBytes {
+					t.Errorf("kept %d bytes, want %d to %d", len(kept), checkRunTextBytes-3, checkRunTextBytes)
+				}
+			})
 		}
 	}
 }
