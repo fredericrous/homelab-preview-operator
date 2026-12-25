@@ -58,11 +58,11 @@ and key are produced for every PR number.
 
 | Check | Input | Expected | Actual |
 |---|---|---|---|
-| Build and vet | `go vet ./internal/controller/` | no output | pending |
-| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | pending |
-| Tests unchanged | `git diff --stat $(git merge-base origin/main HEAD) -- "*_test.go"` | empty | pending |
-| Single source (name) | `grep -rn 'preview-oidc-client-secret-%s' internal/` | only the helper's format string | pending |
-| Single source (key) | `grep -rn '"client_secret"' internal --include='*.go' --exclude='*_test.go'` | only the `oidcClientSecretKey` definition | pending |
+| Build and vet | `go vet ./internal/controller/` | no output | no output |
+| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | ok (274.8s), no test file touched |
+| Tests unchanged | `git diff --stat $(git merge-base origin/main HEAD) -- "*_test.go"` | empty | empty |
+| Single source (name) | `grep -rn 'preview-oidc-client-secret-%s' internal/` | only the helper's format string | `kustomization_patches.go:522` only |
+| Single source (key) | `grep -rn '"client_secret"' internal --include='*.go' --exclude='*_test.go'` | only the `oidcClientSecretKey` definition | `kustomization_patches.go:517` only |
 
 ## Implementation review
 
