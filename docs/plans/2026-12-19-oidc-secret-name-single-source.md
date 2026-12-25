@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 plan-id: p-01MA6Y8YXJKN25YNBZFZFRVT5R
 branch: prog/follow-ups/t114-oidc-secret-name-single-source
 repos: [homelab-preview-operator]
@@ -59,12 +59,16 @@ and key are produced for every PR number.
 | Check | Input | Expected | Actual |
 |---|---|---|---|
 | Build and vet | `go vet ./internal/controller/` | no output | no output |
-| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | ok (274.8s), no test file touched |
+| Unit tests | `go test ./api/... ./internal/... ./cmd/... -race` | pass, tests unmodified | ok (274.8s), no test file touched; PR `7` → `preview-oidc-client-secret-7`, key `client_secret` (`kustomization_patches_test.go:390`, `:393`); PR `42` → `preview-oidc-client-secret-42` (`:419`); Secret and `secretRef` side checked by reading the substitution (no test pins `setupOIDC`) |
 | Tests unchanged | `git diff --stat $(git merge-base origin/main HEAD) -- "*_test.go"` | empty | empty |
-| Single source (name) | `grep -rn 'preview-oidc-client-secret-%s' internal/` | only the helper's format string | `kustomization_patches.go:522` only |
+| Single source (name) | `grep -rn 'preview-oidc-client-secret-%s' internal/` | only the helper's format string | `kustomization_patches.go:523` only |
 | Single source (key) | `grep -rn '"client_secret"' internal --include='*.go' --exclude='*_test.go'` | only the `oidcClientSecretKey` definition | `kustomization_patches.go:517` only |
 
 ## Implementation review
+
+- implementation-review: round 1 approve-with-changes, 3 low (comment overstated, test row thin, status); comment narrowed, row and status fixed; Delta approve-with-changes, plan-only items fixed here (75k+26k, 35s+19s).
+- lang:go: round 1 approve-with-changes, 1 low (same comment), fixed; Delta approve (45k+15k, 29s+9s).
+- Not in scope, filed as a follow-up: `appAndOIDCEnvPatches` emits the unsuffixed `preview-oidc-client-secret`, which `patchDeployment` applies without `withOIDCSecretRef`.
 
 ## Full reviews (reference)
 
