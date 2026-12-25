@@ -13,7 +13,7 @@ The repository is in `rnd` mode (`set mode rnd` in `greengate.conf`), where the 
 
 ## Look at
 
-- `.github/workflows/pr.yml`: no step posts `greensummit/push-gate`. Its `validate` job already runs `greenharness/greensummit@v2` as "Attestation check", whose output no later step uses: the natural starting point.
+- `.github/workflows/pr.yml`: no step posts `greensummit/push-gate`. Its unread, fail-open "Attestation check" step (`greenharness/greensummit@v2`) was removed by f280 (PR #64): that action only skips work and never fails a job, so the verify-only job needs a check of its own that can fail.
 - `greengate.conf` (`set mode rnd`), the decided rules `ci.mode-decides-green` and `ci.presence` (an `rnd` pull request runs only the verify-only job; the full check runs on merges to main) in `.adr/packs/decisions.pack`.
 - PR #71 and PR #73: the checks each merged on, and whether a `greensummit/push-gate` status was on their head.
 
