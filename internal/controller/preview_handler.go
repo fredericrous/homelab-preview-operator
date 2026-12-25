@@ -421,7 +421,7 @@ func (h *PreviewHandler) setupOIDC(ctx context.Context, namespace, appName, prNu
 	clientSecret := generateRandomString(32)
 
 	// Create K8s secret in preview namespace with the OIDC client secret
-	oidcSecretName := fmt.Sprintf("preview-oidc-client-secret-%s", prNumber)
+	oidcSecretName := oidcClientSecretName(prNumber)
 	oidcSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      oidcSecretName,
@@ -429,7 +429,7 @@ func (h *PreviewHandler) setupOIDC(ctx context.Context, namespace, appName, prNu
 		},
 		Type: corev1.SecretTypeOpaque,
 		StringData: map[string]string{
-			"client_secret": clientSecret,
+			oidcClientSecretKey: clientSecret,
 		},
 	}
 	if err := h.createOrUpdateTyped(ctx, oidcSecret); err != nil {
@@ -445,7 +445,7 @@ func (h *PreviewHandler) setupOIDC(ctx context.Context, namespace, appName, prNu
 	// Point secretRef to the operator-created secret
 	newSpec["secretRef"] = map[string]interface{}{
 		"name": oidcSecretName,
-		"key":  "client_secret",
+		"key":  oidcClientSecretKey,
 	}
 
 	if err := unstructured.SetNestedMap(previewOIDC.Object, newSpec, "spec"); err != nil {
@@ -905,7 +905,7 @@ func (h *PreviewHandler) appAndOIDCEnvPatches(appName, prNumber string, mapping 
 		})
 	}
 	if mapping.OIDCClientSecret != "" {
-		patches = append(patches, secretEnvPatch(mapping.OIDCClientSecret, "preview-oidc-client-secret", "client_secret"))
+		patches = append(patches, secretEnvPatch(mapping.OIDCClientSecret, "preview-oidc-client-secret", oidcClientSecretKey))
 	}
 	return patches
 }

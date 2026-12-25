@@ -512,8 +512,18 @@ func plainAppPatches(appName, prNumber, namespace, previewDomain string, config 
 	return allPatches
 }
 
+// oidcClientSecretKey is the key of the operator-created OIDC client Secret that holds the
+// client secret. Both the Secret and every reference to it use this one constant.
+const oidcClientSecretKey = "client_secret"
+
+// oidcClientSecretName is the name of the operator-created OIDC client Secret for a PR.
+// The Secret and every reference to it are derived from this one function.
+func oidcClientSecretName(prNumber string) string {
+	return fmt.Sprintf("preview-oidc-client-secret-%s", prNumber)
+}
+
 // withOIDCSecretRef returns a copy of envPatches in which each entry named envName points at
-// the operator-created Secret preview-oidc-client-secret-<prNumber>, key client_secret.
+// the operator-created OIDC client Secret for the PR (see oidcClientSecretName).
 func withOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) []EnvPatch {
 	out := make([]EnvPatch, len(envPatches))
 	copy(out, envPatches)
@@ -525,9 +535,9 @@ func withOIDCSecretRef(envPatches []EnvPatch, envName, prNumber string) []EnvPat
 			out[i].ValueFrom = &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{
-						Name: fmt.Sprintf("preview-oidc-client-secret-%s", prNumber),
+						Name: oidcClientSecretName(prNumber),
 					},
-					Key: "client_secret",
+					Key: oidcClientSecretKey,
 				},
 			}
 		}
