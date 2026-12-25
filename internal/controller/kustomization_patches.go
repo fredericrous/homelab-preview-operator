@@ -517,7 +517,8 @@ func plainAppPatches(appName, prNumber, namespace, previewDomain string, config 
 const oidcClientSecretKey = "client_secret"
 
 // oidcClientSecretName is the name of the operator-created OIDC client Secret for a PR.
-// The Secret and every reference to it are derived from this one function.
+// setupOIDC (the Secret and the OIDCClient secretRef) and withOIDCSecretRef derive the name
+// from this function; appAndOIDCEnvPatches still emits the unsuffixed base name.
 func oidcClientSecretName(prNumber string) string {
 	return fmt.Sprintf("preview-oidc-client-secret-%s", prNumber)
 }
