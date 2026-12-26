@@ -569,7 +569,6 @@ func (h *PreviewHandler) setupRedis(ctx context.Context, namespace string) error
 }
 
 // setupS3Proxy creates an S3 proxy deployment for storage isolation
-// holds-until: 2027-03-19 — length predates t112; this ticket splits for cognitive complexity only
 func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, prNumber string) error {
 	// Create PVC for local storage
 	pvc := &corev1.PersistentVolumeClaim{
@@ -592,11 +591,28 @@ func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, pr
 		return fmt.Errorf("failed to create PVC: %w", err)
 	}
 
-	// Create s3proxy credentials secret
+	if err := h.createOrUpdateTyped(ctx, s3proxyCredentialsSecret(namespace, prNumber)); err != nil {
+		return fmt.Errorf("failed to create s3proxy credentials: %w", err)
+	}
+
+	if err := h.createOrUpdateTyped(ctx, s3proxyDeployment(namespace)); err != nil {
+		return fmt.Errorf("failed to create s3proxy deployment: %w", err)
+	}
+
+	if err := h.createOrUpdateTyped(ctx, s3proxyService(namespace)); err != nil {
+		return fmt.Errorf("failed to create s3proxy service: %w", err)
+	}
+
+	h.log.Info("Created S3 proxy", "bucket", bucket)
+	return nil
+}
+
+// s3proxyCredentialsSecret builds the s3proxy credentials Secret for a preview.
+func s3proxyCredentialsSecret(namespace, prNumber string) *corev1.Secret {
 	accessKey := fmt.Sprintf("preview-%s", prNumber)
 	secretKey := fmt.Sprintf("preview-secret-%s", prNumber)
 
-	secret := &corev1.Secret{
+	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "s3proxy-credentials",
 			Namespace: namespace,
@@ -607,14 +623,12 @@ func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, pr
 			"secretAccessKey": secretKey,
 		},
 	}
+}
 
-	if err := h.createOrUpdateTyped(ctx, secret); err != nil {
-		return fmt.Errorf("failed to create s3proxy credentials: %w", err)
-	}
-
-	// Create s3proxy deployment
+// s3proxyDeployment builds the single-replica s3proxy Deployment over the s3proxy-data PVC.
+func s3proxyDeployment(namespace string) *appsv1.Deployment {
 	replicas := int32(1)
-	deployment := &appsv1.Deployment{
+	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "s3proxy",
 			Namespace: namespace,
@@ -638,76 +652,7 @@ func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, pr
 					SecurityContext: &corev1.PodSecurityContext{
 						FSGroup: int64Ptr(1000),
 					},
-					Containers: []corev1.Container{
-						{
-							Name:  "s3proxy",
-							Image: "andrewgaul/s3proxy:sha-001d042",
-							Ports: []corev1.ContainerPort{
-								{ContainerPort: 8080, Name: "http"},
-							},
-							Env: []corev1.EnvVar{
-								{
-									Name: "S3PROXY_IDENTITY",
-									ValueFrom: &corev1.EnvVarSource{
-										SecretKeyRef: &corev1.SecretKeySelector{
-											LocalObjectReference: corev1.LocalObjectReference{Name: "s3proxy-credentials"},
-											Key:                  "accessKeyId",
-										},
-									},
-								},
-								{
-									Name: "S3PROXY_CREDENTIAL",
-									ValueFrom: &corev1.EnvVarSource{
-										SecretKeyRef: &corev1.SecretKeySelector{
-											LocalObjectReference: corev1.LocalObjectReference{Name: "s3proxy-credentials"},
-											Key:                  "secretAccessKey",
-										},
-									},
-								},
-								{Name: "S3PROXY_ENDPOINT", Value: "http://0.0.0.0:8080"},
-								{Name: "JCLOUDS_PROVIDER", Value: "filesystem"},
-								{Name: "JCLOUDS_FILESYSTEM_BASEDIR", Value: "/data/s3"},
-							},
-							SecurityContext: &corev1.SecurityContext{
-								RunAsUser:  int64Ptr(1000),
-								RunAsGroup: int64Ptr(1000),
-							},
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: "data", MountPath: "/data/s3"},
-							},
-							Resources: corev1.ResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("50m"),
-									corev1.ResourceMemory: resource.MustParse("256Mi"),
-								},
-								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("500m"),
-									corev1.ResourceMemory: resource.MustParse("512Mi"),
-								},
-							},
-							ReadinessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									Exec: &corev1.ExecAction{
-										Command: []string{"/bin/sh", "-c", `wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2>&1 || [ "$?" = "8" ]`},
-									},
-								},
-								InitialDelaySeconds: 30,
-								PeriodSeconds:       10,
-								TimeoutSeconds:      10,
-							},
-							LivenessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									Exec: &corev1.ExecAction{
-										Command: []string{"/bin/sh", "-c", `wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2>&1 || [ "$?" = "8" ]`},
-									},
-								},
-								InitialDelaySeconds: 60,
-								PeriodSeconds:       15,
-								TimeoutSeconds:      10,
-								FailureThreshold:    5,
-							},
-						},
-					},
+					Containers: []corev1.Container{s3proxyContainer()},
 					Volumes: []corev1.Volume{
 						{
 							Name: "data",
@@ -722,13 +667,82 @@ func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, pr
 			},
 		},
 	}
+}
 
-	if err := h.createOrUpdateTyped(ctx, deployment); err != nil {
-		return fmt.Errorf("failed to create s3proxy deployment: %w", err)
+// s3proxyContainer builds the s3proxy container, reading its identity from the
+// s3proxy-credentials Secret and storing objects on the data volume.
+func s3proxyContainer() corev1.Container {
+	return corev1.Container{
+		Name:  "s3proxy",
+		Image: "andrewgaul/s3proxy:sha-001d042",
+		Ports: []corev1.ContainerPort{
+			{ContainerPort: 8080, Name: "http"},
+		},
+		Env: []corev1.EnvVar{
+			{
+				Name: "S3PROXY_IDENTITY",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "s3proxy-credentials"},
+						Key:                  "accessKeyId",
+					},
+				},
+			},
+			{
+				Name: "S3PROXY_CREDENTIAL",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "s3proxy-credentials"},
+						Key:                  "secretAccessKey",
+					},
+				},
+			},
+			{Name: "S3PROXY_ENDPOINT", Value: "http://0.0.0.0:8080"},
+			{Name: "JCLOUDS_PROVIDER", Value: "filesystem"},
+			{Name: "JCLOUDS_FILESYSTEM_BASEDIR", Value: "/data/s3"},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			RunAsUser:  int64Ptr(1000),
+			RunAsGroup: int64Ptr(1000),
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "data", MountPath: "/data/s3"},
+		},
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("256Mi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("512Mi"),
+			},
+		},
+		// Readiness starts sooner and checks more often; liveness tolerates five failures.
+		ReadinessProbe: s3proxyProbe(30, 10, 0),
+		LivenessProbe:  s3proxyProbe(60, 15, 5),
 	}
+}
 
-	// Create s3proxy service
-	service := &corev1.Service{
+// s3proxyProbe builds an exec probe that treats an HTTP error from s3proxy
+// (wget exit 8) as alive. A failureThreshold of 0 leaves the Kubernetes default.
+func s3proxyProbe(initialDelaySeconds, periodSeconds, failureThreshold int32) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			Exec: &corev1.ExecAction{
+				Command: []string{"/bin/sh", "-c", `wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2>&1 || [ "$?" = "8" ]`},
+			},
+		},
+		InitialDelaySeconds: initialDelaySeconds,
+		PeriodSeconds:       periodSeconds,
+		TimeoutSeconds:      10,
+		FailureThreshold:    failureThreshold,
+	}
+}
+
+// s3proxyService builds the ClusterIP Service in front of the s3proxy pods.
+func s3proxyService(namespace string) *corev1.Service {
+	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "s3proxy",
 			Namespace: namespace,
@@ -740,13 +754,6 @@ func (h *PreviewHandler) setupS3Proxy(ctx context.Context, namespace, bucket, pr
 			},
 		},
 	}
-
-	if err := h.createOrUpdateTyped(ctx, service); err != nil {
-		return fmt.Errorf("failed to create s3proxy service: %w", err)
-	}
-
-	h.log.Info("Created S3 proxy", "bucket", bucket)
-	return nil
 }
 
 // patchWorkload patches the Deployment or HelmRelease with preview values

@@ -25,7 +25,6 @@ import (
 
 // setupConfigVolume snapshots a production config PVC, clones it into the preview
 // namespace, runs a URL-rewrite Job, and patches the Deployment to use the clone.
-// holds-until: 2027-03-19 — length predates t112 (188 lines before); this ticket splits for cognitive complexity only
 func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appName, prNumber string, config *v1.PreviewConfig) error {
 	cv := config.Spec.ConfigVolume
 	if cv.Mode == v1.ConfigVolumeModeNFS {
@@ -44,7 +43,42 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	rewriteJobName := fmt.Sprintf("config-rewrite-%s", appName)
 
 	// Step A: Create on-demand VolumeSnapshot in production namespace
-	h.log.Info("Creating config volume snapshot in production namespace", "namespace", appName, "pvc", cv.ClaimName)
+	if err := h.snapshotProdConfig(ctx, appName, prNumber, prodSnapshotName, snapshotClass, cv.ClaimName); err != nil {
+		return err
+	}
+
+	// Step B: Read snapshot metadata and create cross-namespace clone
+	meta, err := h.readProdSnapshotMetadata(ctx, appName, prodSnapshotName)
+	if err != nil {
+		return err
+	}
+	if err := h.cloneSnapshotToPreview(ctx, namespace, prNumber, vscName, previewSnapshotName, snapshotClass, meta); err != nil {
+		return err
+	}
+
+	// Step C: Create PVC from snapshot in preview namespace
+	if err := h.createClonedPVC(ctx, namespace, clonePVCName, previewSnapshotName, meta.restoreSize); err != nil {
+		return err
+	}
+
+	// Step D: Run URL rewrite Job
+	if err := h.runURLRewriteJob(ctx, namespace, appName, prNumber, clonePVCName, rewriteJobName); err != nil {
+		return fmt.Errorf("failed to run URL rewrite job: %w", err)
+	}
+
+	// Step E: Patch Deployment volume to use cloned PVC
+	if err := h.patchDeploymentVolume(ctx, namespace, appName, cv.ClaimName, clonePVCName); err != nil {
+		return fmt.Errorf("failed to patch deployment volume: %w", err)
+	}
+
+	h.log.Info("Config volume clone and rewrite complete", "app", appName, "clonePVC", clonePVCName)
+	return nil
+}
+
+// snapshotProdConfig creates the on-demand VolumeSnapshot of the production
+// config PVC and waits for it to become ready.
+func (h *PreviewHandler) snapshotProdConfig(ctx context.Context, appName, prNumber, prodSnapshotName, snapshotClass, claimName string) error {
+	h.log.Info("Creating config volume snapshot in production namespace", "namespace", appName, "pvc", claimName)
 
 	prodSnapshot := &unstructured.Unstructured{}
 	prodSnapshot.SetGroupVersionKind(schema.GroupVersionKind{
@@ -62,7 +96,7 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	vsSpec := map[string]interface{}{
 		"volumeSnapshotClassName": snapshotClass,
 		"source": map[string]interface{}{
-			"persistentVolumeClaimName": cv.ClaimName,
+			"persistentVolumeClaimName": claimName,
 		},
 	}
 	if err := unstructured.SetNestedMap(prodSnapshot.Object, vsSpec, "spec"); err != nil {
@@ -77,14 +111,12 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	if err := h.waitForSnapshotReady(ctx, appName, prodSnapshotName); err != nil {
 		return fmt.Errorf("production snapshot not ready: %w", err)
 	}
+	return nil
+}
 
-	// Step B: Read snapshot metadata and create cross-namespace clone
-	meta, err := h.readProdSnapshotMetadata(ctx, appName, prodSnapshotName)
-	if err != nil {
-		return err
-	}
-	snapshotHandle, driver, restoreSize := meta.snapshotHandle, meta.driver, meta.restoreSize
-
+// cloneSnapshotToPreview creates a cluster-scoped VolumeSnapshotContent over the
+// production snapshot's handle and a VolumeSnapshot bound to it in the preview namespace.
+func (h *PreviewHandler) cloneSnapshotToPreview(ctx context.Context, namespace, prNumber, vscName, previewSnapshotName, snapshotClass string, meta snapshotMetadata) error {
 	// Create new VolumeSnapshotContent (cluster-scoped) pointing to preview namespace
 	vsc := &unstructured.Unstructured{}
 	vsc.SetGroupVersionKind(schema.GroupVersionKind{
@@ -100,9 +132,9 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	})
 
 	vscSpec := map[string]interface{}{
-		"driver":                  driver,
+		"driver":                  meta.driver,
 		"deletionPolicy":          "Retain",
-		"source":                  map[string]interface{}{"snapshotHandle": snapshotHandle},
+		"source":                  map[string]interface{}{"snapshotHandle": meta.snapshotHandle},
 		"volumeSnapshotClassName": snapshotClass,
 		"volumeSnapshotRef": map[string]interface{}{
 			"name":      previewSnapshotName,
@@ -139,8 +171,11 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	if err := h.createOrUpdate(ctx, previewSnapshot); err != nil {
 		return fmt.Errorf("failed to create preview VolumeSnapshot: %w", err)
 	}
+	return nil
+}
 
-	// Step C: Create PVC from snapshot in preview namespace
+// createClonedPVC creates the preview PVC restored from the preview VolumeSnapshot.
+func (h *PreviewHandler) createClonedPVC(ctx context.Context, namespace, clonePVCName, previewSnapshotName, restoreSize string) error {
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      clonePVCName,
@@ -166,18 +201,6 @@ func (h *PreviewHandler) setupConfigVolume(ctx context.Context, namespace, appNa
 	if err := h.createIfAbsent(ctx, pvc); err != nil {
 		return fmt.Errorf("failed to create cloned PVC: %w", err)
 	}
-
-	// Step D: Run URL rewrite Job
-	if err := h.runURLRewriteJob(ctx, namespace, appName, prNumber, clonePVCName, rewriteJobName); err != nil {
-		return fmt.Errorf("failed to run URL rewrite job: %w", err)
-	}
-
-	// Step E: Patch Deployment volume to use cloned PVC
-	if err := h.patchDeploymentVolume(ctx, namespace, appName, cv.ClaimName, clonePVCName); err != nil {
-		return fmt.Errorf("failed to patch deployment volume: %w", err)
-	}
-
-	h.log.Info("Config volume clone and rewrite complete", "app", appName, "clonePVC", clonePVCName)
 	return nil
 }
 
