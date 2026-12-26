@@ -1,0 +1,198 @@
+log "level"=0 "msg"="Creating config volume snapshot in production namespace" "namespace"="sonarr" "pvc"="tv-settings"
+call Create VolumeSnapshot sonarr/config-preview-pr-42
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshot",
+    "metadata": {
+      "labels": {
+        "preview.homelab/pr": "42",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-pr-42",
+      "namespace": "sonarr"
+    },
+    "spec": {
+      "source": {
+        "persistentVolumeClaimName": "tv-settings"
+      },
+      "volumeSnapshotClassName": "csi-custom-snapclass"
+    }
+  }
+call Get VolumeSnapshot sonarr/config-preview-pr-42
+log "level"=0 "msg"="VolumeSnapshot is ready" "namespace"="sonarr" "name"="config-preview-pr-42"
+call Get VolumeSnapshot sonarr/config-preview-pr-42
+call Get VolumeSnapshotContent /snapcontent-production
+log "level"=0 "msg"="Got snapshot metadata" "handle"="handle-0001" "driver"="rbd.csi.example.test" "restoreSize"="7Gi"
+call Create VolumeSnapshotContent /config-preview-sonarr-pr-42-content
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshotContent",
+    "metadata": {
+      "labels": {
+        "preview.homelab/namespace": "sandbox-review",
+        "preview.homelab/pr": "42",
+        "preview.homelab/type": "config"
+      },
+      "name": "config-preview-sonarr-pr-42-content"
+    },
+    "spec": {
+      "deletionPolicy": "Retain",
+      "driver": "rbd.csi.example.test",
+      "source": {
+        "snapshotHandle": "handle-0001"
+      },
+      "volumeSnapshotClassName": "csi-custom-snapclass",
+      "volumeSnapshotRef": {
+        "name": "sonarr-config-snapshot",
+        "namespace": "sandbox-review"
+      }
+    }
+  }
+call Create VolumeSnapshot sandbox-review/sonarr-config-snapshot
+  {
+    "apiVersion": "snapshot.storage.k8s.io/v1",
+    "kind": "VolumeSnapshot",
+    "metadata": {
+      "name": "sonarr-config-snapshot",
+      "namespace": "sandbox-review"
+    },
+    "spec": {
+      "source": {
+        "volumeSnapshotContentName": "config-preview-sonarr-pr-42-content"
+      }
+    }
+  }
+call Create PersistentVolumeClaim sandbox-review/sonarr-config-clone
+  {
+    "metadata": {
+      "name": "sonarr-config-clone",
+      "namespace": "sandbox-review",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "accessModes": [
+        "ReadWriteOnce"
+      ],
+      "resources": {
+        "requests": {
+          "storage": "7Gi"
+        }
+      },
+      "storageClassName": "rook-ceph-block",
+      "dataSource": {
+        "apiGroup": "snapshot.storage.k8s.io",
+        "kind": "VolumeSnapshot",
+        "name": "sonarr-config-snapshot"
+      }
+    },
+    "status": {}
+  }
+call Get Job sandbox-review/config-rewrite-sonarr
+call Create Job sandbox-review/config-rewrite-sonarr
+  {
+    "metadata": {
+      "name": "config-rewrite-sonarr",
+      "namespace": "sandbox-review",
+      "creationTimestamp": null,
+      "labels": {
+        "preview.homelab/pr": "42",
+        "preview.homelab/type": "config-rewrite"
+      }
+    },
+    "spec": {
+      "backoffLimit": 2,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "annotations": {
+            "ambient.istio.io/redirection": "disabled"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "config",
+              "persistentVolumeClaim": {
+                "claimName": "sonarr-config-clone"
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "rewrite",
+              "image": "alpine:3.21",
+              "command": [
+                "/bin/sh",
+                "-c",
+                "set -e\necho \"Rewriting URLs for preview namespace...\"\nPROD_NS=\"sonarr\"\nPREVIEW_NS=\"sandbox-review\"\nDOMAIN=\"apps.example.org\"\nPR=\"42\"\nAPP=\"sonarr\"\n\n# Install file command if not present\napk add --no-cache file \u003e/dev/null 2\u003e\u00261 || true\n\nfind /config -type f | while read -r file; do\n  if file \"$file\" | grep -qiE 'text|xml|json|ascii|utf-'; then\n    # Rewrite internal FQDNs: .{prodNs}.svc.cluster.local -\u003e .{previewNs}.svc.cluster.local\n    sed -i \"s/\\.${PROD_NS}\\.svc\\.cluster\\.local/.${PREVIEW_NS}.svc.cluster.local/g\" \"$file\"\n    # Rewrite external URLs: {app}.{domain} -\u003e pr-{pr}-{app}.{domain}\n    sed -i \"s/${APP}\\.${DOMAIN}/pr-${PR}-${APP}.${DOMAIN}/g\" \"$file\"\n  fi\ndone\necho \"URL rewrite complete\"\n"
+              ],
+              "resources": {
+                "limits": {
+                  "cpu": "200m",
+                  "memory": "128Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "64Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "config",
+                  "mountPath": "/config"
+                }
+              ]
+            }
+          ],
+          "restartPolicy": "OnFailure",
+          "securityContext": {
+            "runAsUser": 0
+          }
+        }
+      },
+      "ttlSecondsAfterFinished": 300
+    },
+    "status": {}
+  }
+call Get Job sandbox-review/config-rewrite-sonarr
+log "level"=0 "msg"="URL rewrite job completed successfully" "job"="config-rewrite-sonarr"
+call Get Deployment sandbox-review/sonarr
+call Update Deployment sandbox-review/sonarr
+  {
+    "metadata": {
+      "name": "sonarr",
+      "namespace": "sandbox-review",
+      "resourceVersion": "999",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "selector": null,
+      "template": {
+        "metadata": {
+          "creationTimestamp": null
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "config",
+              "persistentVolumeClaim": {
+                "claimName": "sonarr-config-clone"
+              }
+            },
+            {
+              "name": "media",
+              "persistentVolumeClaim": {
+                "claimName": "unrelated-media"
+              }
+            }
+          ],
+          "containers": null
+        }
+      },
+      "strategy": {}
+    },
+    "status": {}
+  }
+log "level"=0 "msg"="Patched deployment volume to use cloned PVC" "deployment"="sonarr" "clonePVC"="sonarr-config-clone"
+log "level"=0 "msg"="Config volume clone and rewrite complete" "app"="sonarr" "clonePVC"="sonarr-config-clone"
+returned <nil>

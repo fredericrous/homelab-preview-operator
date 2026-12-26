@@ -1,0 +1,342 @@
+call Create PersistentVolumeClaim preview-pr-7/s3proxy-data
+  {
+    "metadata": {
+      "name": "s3proxy-data",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "accessModes": [
+        "ReadWriteOnce"
+      ],
+      "resources": {
+        "requests": {
+          "storage": "5Gi"
+        }
+      },
+      "storageClassName": "rook-ceph-block"
+    },
+    "status": {}
+  }
+call Create Secret preview-pr-7/s3proxy-credentials
+  {
+    "metadata": {
+      "name": "s3proxy-credentials",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "stringData": {
+      "accessKeyId": "preview-7",
+      "secretAccessKey": "preview-secret-7"
+    },
+    "type": "Opaque"
+  }
+call Get Secret preview-pr-7/s3proxy-credentials
+call Update Secret preview-pr-7/s3proxy-credentials
+  {
+    "metadata": {
+      "name": "s3proxy-credentials",
+      "namespace": "preview-pr-7",
+      "resourceVersion": "1",
+      "creationTimestamp": null
+    },
+    "stringData": {
+      "accessKeyId": "preview-7",
+      "secretAccessKey": "preview-secret-7"
+    },
+    "type": "Opaque"
+  }
+call Create Deployment preview-pr-7/s3proxy
+  {
+    "metadata": {
+      "name": "s3proxy",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "replicas": 1,
+      "selector": {
+        "matchLabels": {
+          "app": "s3proxy"
+        }
+      },
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app": "s3proxy"
+          },
+          "annotations": {
+            "ambient.istio.io/redirection": "disabled"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "data",
+              "persistentVolumeClaim": {
+                "claimName": "s3proxy-data"
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "s3proxy",
+              "image": "andrewgaul/s3proxy:sha-001d042",
+              "ports": [
+                {
+                  "name": "http",
+                  "containerPort": 8080
+                }
+              ],
+              "env": [
+                {
+                  "name": "S3PROXY_IDENTITY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "s3proxy-credentials",
+                      "key": "accessKeyId"
+                    }
+                  }
+                },
+                {
+                  "name": "S3PROXY_CREDENTIAL",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "s3proxy-credentials",
+                      "key": "secretAccessKey"
+                    }
+                  }
+                },
+                {
+                  "name": "S3PROXY_ENDPOINT",
+                  "value": "http://0.0.0.0:8080"
+                },
+                {
+                  "name": "JCLOUDS_PROVIDER",
+                  "value": "filesystem"
+                },
+                {
+                  "name": "JCLOUDS_FILESYSTEM_BASEDIR",
+                  "value": "/data/s3"
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "256Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "data",
+                  "mountPath": "/data/s3"
+                }
+              ],
+              "livenessProbe": {
+                "exec": {
+                  "command": [
+                    "/bin/sh",
+                    "-c",
+                    "wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2\u003e\u00261 || [ \"$?\" = \"8\" ]"
+                  ]
+                },
+                "initialDelaySeconds": 60,
+                "timeoutSeconds": 10,
+                "periodSeconds": 15,
+                "failureThreshold": 5
+              },
+              "readinessProbe": {
+                "exec": {
+                  "command": [
+                    "/bin/sh",
+                    "-c",
+                    "wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2\u003e\u00261 || [ \"$?\" = \"8\" ]"
+                  ]
+                },
+                "initialDelaySeconds": 30,
+                "timeoutSeconds": 10,
+                "periodSeconds": 10
+              },
+              "securityContext": {
+                "runAsUser": 1000,
+                "runAsGroup": 1000
+              }
+            }
+          ],
+          "securityContext": {
+            "fsGroup": 1000
+          }
+        }
+      },
+      "strategy": {
+        "type": "Recreate"
+      }
+    },
+    "status": {}
+  }
+call Get Deployment preview-pr-7/s3proxy
+call Update Deployment preview-pr-7/s3proxy
+  {
+    "metadata": {
+      "name": "s3proxy",
+      "namespace": "preview-pr-7",
+      "resourceVersion": "1",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "replicas": 1,
+      "selector": {
+        "matchLabels": {
+          "app": "s3proxy"
+        }
+      },
+      "template": {
+        "metadata": {
+          "creationTimestamp": null,
+          "labels": {
+            "app": "s3proxy"
+          },
+          "annotations": {
+            "ambient.istio.io/redirection": "disabled"
+          }
+        },
+        "spec": {
+          "volumes": [
+            {
+              "name": "data",
+              "persistentVolumeClaim": {
+                "claimName": "s3proxy-data"
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "s3proxy",
+              "image": "andrewgaul/s3proxy:sha-001d042",
+              "ports": [
+                {
+                  "name": "http",
+                  "containerPort": 8080
+                }
+              ],
+              "env": [
+                {
+                  "name": "S3PROXY_IDENTITY",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "s3proxy-credentials",
+                      "key": "accessKeyId"
+                    }
+                  }
+                },
+                {
+                  "name": "S3PROXY_CREDENTIAL",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "name": "s3proxy-credentials",
+                      "key": "secretAccessKey"
+                    }
+                  }
+                },
+                {
+                  "name": "S3PROXY_ENDPOINT",
+                  "value": "http://0.0.0.0:8080"
+                },
+                {
+                  "name": "JCLOUDS_PROVIDER",
+                  "value": "filesystem"
+                },
+                {
+                  "name": "JCLOUDS_FILESYSTEM_BASEDIR",
+                  "value": "/data/s3"
+                }
+              ],
+              "resources": {
+                "limits": {
+                  "cpu": "500m",
+                  "memory": "512Mi"
+                },
+                "requests": {
+                  "cpu": "50m",
+                  "memory": "256Mi"
+                }
+              },
+              "volumeMounts": [
+                {
+                  "name": "data",
+                  "mountPath": "/data/s3"
+                }
+              ],
+              "livenessProbe": {
+                "exec": {
+                  "command": [
+                    "/bin/sh",
+                    "-c",
+                    "wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2\u003e\u00261 || [ \"$?\" = \"8\" ]"
+                  ]
+                },
+                "initialDelaySeconds": 60,
+                "timeoutSeconds": 10,
+                "periodSeconds": 15,
+                "failureThreshold": 5
+              },
+              "readinessProbe": {
+                "exec": {
+                  "command": [
+                    "/bin/sh",
+                    "-c",
+                    "wget -q --timeout=5 -O /dev/null http://localhost:8080/ 2\u003e\u00261 || [ \"$?\" = \"8\" ]"
+                  ]
+                },
+                "initialDelaySeconds": 30,
+                "timeoutSeconds": 10,
+                "periodSeconds": 10
+              },
+              "securityContext": {
+                "runAsUser": 1000,
+                "runAsGroup": 1000
+              }
+            }
+          ],
+          "securityContext": {
+            "fsGroup": 1000
+          }
+        }
+      },
+      "strategy": {
+        "type": "Recreate"
+      }
+    },
+    "status": {}
+  }
+call Create Service preview-pr-7/s3proxy
+  {
+    "metadata": {
+      "name": "s3proxy",
+      "namespace": "preview-pr-7",
+      "creationTimestamp": null
+    },
+    "spec": {
+      "ports": [
+        {
+          "name": "http",
+          "port": 8080,
+          "targetPort": 8080
+        }
+      ],
+      "selector": {
+        "app": "s3proxy"
+      }
+    },
+    "status": {
+      "loadBalancer": {}
+    }
+  }
+call Get Service preview-pr-7/s3proxy
+  injected failure
+returned failed to create s3proxy service: injected fault
