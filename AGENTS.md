@@ -45,7 +45,7 @@ first queue for a host slot (`greengate.hostSlots`) while other worktrees run
 theirs. A test suite may legitimately run for most of that. If your tooling caps a foreground command below it,
 land with `greengate land --detach` in the foreground: it exits at once and
 prints the `greengate land --wait <receipt>` command, which follows the
-land and exits with its code; a `--wait` cut short by the cap is run again,
+land and exits with its code; a `--wait` cut short by the cap exits 75 and is run again,
 and the land goes on meanwhile. A land run in the background instead is
 refused by agent guards: its result is unknown when the call returns. Run
 any other such command in the background and read its result when it exits —
