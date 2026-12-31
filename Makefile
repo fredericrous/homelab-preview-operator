@@ -57,9 +57,11 @@ test: manifests generate fmt vet envtest ## Run tests.
 
 # The NFS seed-script tests need a running docker daemon and skip without one (CI fails instead).
 # A passing `go test` hides skips, so say it on the local gate.
+# `docker info` is bounded (perl alarm survives exec; macOS has no `timeout`), so a hung daemon prints the note too.
 .PHONY: seed-test-note
+seed-test-note: SEED_NOTE_DOCKER_TIMEOUT ?= 5
 seed-test-note:
-	@docker info >/dev/null 2>&1 || echo "NOTE: docker is not running: the NFS seed-script tests (config_volume_nfs_test.go) were SKIPPED, not passed; CI runs them"
+	@{ perl -e 'alarm shift; exec @ARGV' $(SEED_NOTE_DOCKER_TIMEOUT) docker info; } >/dev/null 2>&1 || echo "NOTE: docker is not running: the NFS seed-script tests (config_volume_nfs_test.go) were SKIPPED, not passed; CI runs them"
 
 test-unit: fmt vet ## Run unit tests only.
 	go test ./api/... ./internal/... -coverprofile cover.out
