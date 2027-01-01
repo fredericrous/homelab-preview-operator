@@ -1370,12 +1370,12 @@ func (h *PreviewHandler) TeardownSnapshots(ctx context.Context, appName, prNumbe
 	}
 	var prodNS corev1.Namespace
 	if err := h.client.Get(ctx, types.NamespacedName{Name: appName}, &prodNS); err != nil {
-		// A namespace that is gone has no annotation naming a cluster namespace, so the
-		// CNPG snapshot cannot be located (as before).
+		// A namespace that is gone has no annotation naming a cluster namespace, so
+		// find the CNPG snapshot by the labels the clone put on it instead.
 		// Any other error may be transient: return it so the reconcile retries and the
 		// finalizer stays until the CNPG snapshot can be located.
 		if errors.IsNotFound(err) {
-			return nil
+			return h.deleteLabelledClusterSnapshots(ctx, prNumber, deleteByGVK)
 		}
 		return fmt.Errorf("get namespace %s: %w", appName, err)
 	}
@@ -1393,4 +1393,28 @@ func deleteClusterSnapshot(prodNS *corev1.Namespace, prNumber string, deleteByGV
 		cns = "postgres"
 	}
 	return deleteByGVK("VolumeSnapshot", cns, fmt.Sprintf("postgres-preview-pr-%s", prNumber))
+}
+
+// deleteLabelledClusterSnapshots deletes the CNPG preview snapshot without the
+// production namespace: the clone labels it preview.homelab/pr and type=database,
+// and names it postgres-preview-pr-<pr>, in whichever cluster namespace the app used.
+func (h *PreviewHandler) deleteLabelledClusterSnapshots(ctx context.Context, prNumber string, deleteByGVK func(kind, namespace, name string) error) error {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshotList"})
+	if err := h.client.List(ctx, list, client.MatchingLabels{
+		"preview.homelab/pr":   prNumber,
+		"preview.homelab/type": "database",
+	}); err != nil {
+		return fmt.Errorf("list preview VolumeSnapshots for PR %s: %w", prNumber, err)
+	}
+	want := fmt.Sprintf("postgres-preview-pr-%s", prNumber)
+	for i := range list.Items {
+		if list.Items[i].GetName() != want {
+			continue
+		}
+		if err := deleteByGVK("VolumeSnapshot", list.Items[i].GetNamespace(), want); err != nil {
+			return err
+		}
+	}
+	return nil
 }

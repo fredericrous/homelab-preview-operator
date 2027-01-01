@@ -126,6 +126,32 @@ func TestTeardownSnapshotsNamespaceNotFound(t *testing.T) {
 	}
 }
 
+func TestTeardownSnapshotsNamespaceGoneDeletesLabelledCNPGSnapshot(t *testing.T) {
+	pg := snapObj("VolumeSnapshot", "db", "postgres-preview-pr-7")
+	pg.SetLabels(map[string]string{"preview.homelab/pr": "7", "preview.homelab/type": "database"})
+	other := snapObj("VolumeSnapshot", "db", "postgres-preview-pr-8")
+	other.SetLabels(map[string]string{"preview.homelab/pr": "8", "preview.homelab/type": "database"})
+	unlabelled := snapObj("VolumeSnapshot", "other", "postgres-preview-pr-7")
+	c := fake.NewClientBuilder().WithScheme(snapScheme()).WithObjects(pg, other, unlabelled).Build()
+	h := &PreviewHandler{client: c, log: logr.Discard()}
+
+	if err := h.TeardownSnapshots(context.Background(), "myapp", "7"); err != nil {
+		t.Fatalf("teardown: %v", err)
+	}
+	get := func(o *unstructured.Unstructured) error {
+		return c.Get(context.Background(), types.NamespacedName{Namespace: o.GetNamespace(), Name: o.GetName()}, o.DeepCopy())
+	}
+	if err := get(pg); !errors.IsNotFound(err) {
+		t.Errorf("labelled CNPG snapshot should be deleted, got %v", err)
+	}
+	if err := get(other); err != nil {
+		t.Errorf("another PR's snapshot must stay, got %v", err)
+	}
+	if err := get(unlabelled); err != nil {
+		t.Errorf("an unlabelled snapshot must stay, got %v", err)
+	}
+}
+
 func TestTeardownSnapshotsNamespaceReadError(t *testing.T) {
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:        "myapp",
