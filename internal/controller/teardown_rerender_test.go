@@ -132,7 +132,9 @@ func TestTeardownSnapshotsNamespaceGoneDeletesLabelledCNPGSnapshot(t *testing.T)
 	other := snapObj("VolumeSnapshot", "db", "postgres-preview-pr-8")
 	other.SetLabels(map[string]string{"preview.homelab/pr": "8", "preview.homelab/type": "database"})
 	unlabelled := snapObj("VolumeSnapshot", "other", "postgres-preview-pr-7")
-	c := fake.NewClientBuilder().WithScheme(snapScheme()).WithObjects(pg, other, unlabelled).Build()
+	restore := snapObj("VolumeSnapshot", "preview-pr-7-myapp", "postgres-preview-snapshot")
+	restore.SetLabels(map[string]string{"preview.homelab/pr": "7", "preview.homelab/type": "database"})
+	c := fake.NewClientBuilder().WithScheme(snapScheme()).WithObjects(pg, other, unlabelled, restore).Build()
 	h := &PreviewHandler{client: c, log: logr.Discard()}
 
 	if err := h.TeardownSnapshots(context.Background(), "myapp", "7"); err != nil {
@@ -149,6 +151,22 @@ func TestTeardownSnapshotsNamespaceGoneDeletesLabelledCNPGSnapshot(t *testing.T)
 	}
 	if err := get(unlabelled); err != nil {
 		t.Errorf("an unlabelled snapshot must stay, got %v", err)
+	}
+	if err := get(restore); err != nil {
+		t.Errorf("the labelled restore snapshot under another name must stay, got %v", err)
+	}
+}
+
+func TestTeardownSnapshotsNamespaceGoneListErrorIsReturned(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(snapScheme()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				return stderrors.New("etcd timeout")
+			},
+		}).Build()
+	h := &PreviewHandler{client: c, log: logr.Discard()}
+	if err := h.TeardownSnapshots(context.Background(), "myapp", "7"); err == nil {
+		t.Fatal("a list error must be returned so the finalizer stays")
 	}
 }
 

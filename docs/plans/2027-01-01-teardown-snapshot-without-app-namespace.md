@@ -21,3 +21,7 @@ New unit test: namespace absent, labelled snapshot in `db` is deleted; another P
 
 ## Review panel
 implementation-review at F4b.
+
+## Results
+
+`go test ./internal/controller -run Teardown` ok (146 s), with `TestTeardownSnapshotsNamespaceGoneDeletesLabelledCNPGSnapshot` (also asserting the labelled restore snapshot `postgres-preview-snapshot` stays) and `...ListErrorIsReturned`. implementation-review (opus): approve-with-changes; the two test gaps are fixed. Left as accepted in the plan: snapshot names are PR-keyed, so with several apps on one PR the fallback shares that existing key.
