@@ -1,5 +1,5 @@
 ---
-status: active
+status: done
 branch: prog/follow-ups/t237-preview-operator-file-size-warnings
 ticket: homelab:follow-ups/t237-preview-operator-file-size-warnings
 repos: [homelab-preview-operator]
@@ -9,7 +9,7 @@ plan-id: p-01MB9T656WAJZS1B9DY53MDX2M
 # Forge comment client gets its own package
 
 ## Review panel
-📍 homelab-preview-operator · 1 phase · 547 words · next: implement Phase 1. Panel: backend (sonnet-5-6).
+📍 homelab-preview-operator · 1 phase · 547 words · next: merge; the Resolution then lands in homelab. Panel: backend (sonnet-5-6).
 **Verdicts:** 1 approve-with-changes; 2 carried; words 430 → 547 (×1.27).
 👉 **Decide:** none — approved by the programme (a ticket run).
 **Changed by review:** sources named; size warnings expected in both packages; `go doc` surface check added.
@@ -64,7 +64,12 @@ Exported surface of `forgecomment`: `Config{Provider, APIBaseURL, Repo}`, `Post(
 - Moved tests drive `Post` against an `httptest` forge (create, update, ownership, token not echoed): expected pass; passed in the `go test` run below.
 - `greenspotter size --tree`: `controller` 7126 -> 6754 (still warns); `forgecomment` new at 377 (warns, as expected); `githubapp` 421 and `previewcheck` 388 unchanged.
 
-- `go test -count=1 ./internal/forgecomment/ ./internal/controller/ ./cmd/...` on the reviewed code (commit gates run no tests here, `mode rnd`): expected all ok; `ok internal/forgecomment 0.122s`, `ok internal/controller 10.220s`, `ok cmd 0.086s`. `make lint` passed again.
+- `go test -count=1 ./internal/forgecomment/ ./internal/controller/ ./cmd/...` on the code committed as `e845097c` (commit gates run no tests here, `mode rnd`): expected all ok; `ok internal/forgecomment 0.122s`, `ok internal/controller 10.220s`, `ok cmd 0.086s`. `make lint` passed again.
+
+## Implementation review
+- implementation-review (opus): approve-with-changes twice; parameter name restored, test run recorded, plan closed; 138k/64 s, 74k/51 s.
+- backend: approve; 63k/29 s. unix: approve; 73k/13 s.
+- lang:go: approve-with-changes, both fixed (doc, `client.Reader`), delta approve; 57k/21 s, 19k/7 s.
 
 ## Answers per group
 - `controller`: split (`forgecomment`); the rest a recorded partial boundary, and the CNPG clone not yet: its teardown names live in the reconcilers and `createOrUpdate` is `PreviewHandler`'s.
