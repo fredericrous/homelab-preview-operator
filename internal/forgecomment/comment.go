@@ -96,13 +96,13 @@ func newCommentClient(cfg Config, token string) (commentClient, error) {
 
 // Post posts or updates the preview-URL comment on the PR, using the
 // forge token held by the operator-chosen Secret tokenRef.
-func Post(ctx context.Context, k8sClient client.Client, tokenRef types.NamespacedName, cfg Config, prNumber, appName, previewURL string, log logr.Logger) error {
+func Post(ctx context.Context, k8sClient client.Reader, tokenRef types.NamespacedName, forge Config, prNumber, appName, previewURL string, log logr.Logger) error {
 	token, err := getForgeToken(ctx, k8sClient, tokenRef)
 	if err != nil {
 		return fmt.Errorf("getting forge token: %w", err)
 	}
 
-	forgeClient, err := newCommentClient(cfg, token)
+	forgeClient, err := newCommentClient(forge, token)
 	if err != nil {
 		return err
 	}
@@ -110,24 +110,24 @@ func Post(ctx context.Context, k8sClient client.Client, tokenRef types.Namespace
 	body := buildCommentBody(appName, prNumber, previewURL)
 	ctx = logr.NewContext(ctx, log)
 
-	existing, err := forgeClient.FindComment(ctx, cfg.Repo, prNumber)
+	existing, err := forgeClient.FindComment(ctx, forge.Repo, prNumber)
 	if err != nil {
 		return fmt.Errorf("finding existing comment (token Secret %s): %w", tokenRef, err)
 	}
 
 	if existing != nil {
 		log.Info("Updating existing PR comment", "pr", prNumber, "commentID", existing.ID)
-		return forgeClient.UpdateComment(ctx, cfg.Repo, existing.ID, body)
+		return forgeClient.UpdateComment(ctx, forge.Repo, existing.ID, body)
 	}
 
 	log.Info("Creating new PR comment", "pr", prNumber)
-	return forgeClient.CreateComment(ctx, cfg.Repo, prNumber, body)
+	return forgeClient.CreateComment(ctx, forge.Repo, prNumber, body)
 }
 
 // getForgeToken reads the forge API token from the Secret tokenRef, under the
 // "password" key and then the "token" key. Errors name the Secret, never the
 // token.
-func getForgeToken(ctx context.Context, k8sClient client.Client, tokenRef types.NamespacedName) (string, error) {
+func getForgeToken(ctx context.Context, k8sClient client.Reader, tokenRef types.NamespacedName) (string, error) {
 	var secret corev1.Secret
 	if err := k8sClient.Get(ctx, tokenRef, &secret); err != nil {
 		return "", fmt.Errorf("reading forge token secret %s: %w", tokenRef, err)
@@ -159,9 +159,10 @@ func buildCommentBody(appName, prNumber, previewURL string) string {
 
 // APIBaseURLFromCloneURL derives a forge's web origin from a git clone URL, so
 // a self-hosted Gitea/Forgejo needs no explicit API base URL: the Flux
-// GitRepository already points at the host. Both https:// and SSH (including
-// the scp-like git@host:owner/repo.git form) clone URLs are accepted; the
-// result is always an https:// origin with no path.
+// GitRepository already points at the host.
+// HTTP(S), SSH and the scp-like git@host:owner/repo.git clone URLs are
+// accepted. An http clone URL keeps its scheme; every other form becomes an
+// https:// origin. The result has no path.
 func APIBaseURLFromCloneURL(cloneURL string) (string, error) {
 	trimmed := strings.TrimSpace(cloneURL)
 	if trimmed == "" {
