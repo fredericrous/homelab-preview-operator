@@ -45,7 +45,7 @@ None, because no new code is written: the operator's own forge client moves betw
 ## Behaviour
 Unchanged: same HTTP requests, same comment body and marker, same errors and log lines, same `--git-provider` values and default.
 
-Exported surface of `forgecomment`: `Config{Provider, APIBaseURL, Repo}`, `Post(ctx, k8sClient, tokenRef, cfg, prNumber, appName, previewURL, log)`, `APIBaseURLFromCloneURL`, `ProviderGitHub`, `ProviderGitea`. Everything else stays unexported. `ForgeConfig` becomes `forgecomment.Config` and `PostPRComment` becomes `forgecomment.Post`.
+Exported surface of `forgecomment`: `Config{Provider, APIBaseURL, Repo}`, `Post(ctx, k8sClient, tokenRef, forge, prNumber, appName, previewURL, log)`, `APIBaseURLFromCloneURL`, `ProviderGitHub`, `ProviderGitea`. Everything else stays unexported. `ForgeConfig` becomes `forgecomment.Config` and `PostPRComment` becomes `forgecomment.Post`.
 
 ## Phases
 - [x] Phase 1 — move the client and its tests, point the callers at it: `internal/forgecomment/comment.go` (from `internal/controller/forge_comment.go`), `internal/forgecomment/gitea.go` (from `internal/controller/gitea_comment.go`), `internal/forgecomment/github.go` (from `internal/controller/github_comment.go`), with `internal/controller/gitea_comment_test.go` and `internal/controller/github_comment_test.go` moved to the new test files, `internal/forgecomment/comment_test.go`, `internal/forgecomment/gitea_test.go`, `internal/forgecomment/github_test.go`, `internal/controller/kustomization_controller.go`, `internal/controller/forge_comment_test.go` (keeps the reconciler's `shouldPostComment` and `forgeConfig` tests, with `forgeScheme` and `previewKustomization`; `forgecomment` tests get their own corev1-only scheme helper, take `serveUser`, `testTokenRef` and `captureSink`, and `typeName` returns `*forgecomment.` names), `cmd/main.go`
@@ -61,8 +61,10 @@ Exported surface of `forgecomment`: `Config{Provider, APIBaseURL, Repo}`, `Post(
 - `go build ./...`, `go vet ./...`: expected pass; passed. `make lint`: expected pass; passed (37 s).
 - Test names in `controller` before (182) against `controller` + `forgecomment` after: expected the same set; identical.
 - `go doc -all ./internal/forgecomment`: expected five symbols; `Config`, `Post`, `APIBaseURLFromCloneURL`, `ProviderGitHub`, `ProviderGitea`, nothing else.
-- Moved tests drive `Post` against an `httptest` forge (create, update, ownership, token not echoed): ran in the commit and relais gates; passed.
+- Moved tests drive `Post` against an `httptest` forge (create, update, ownership, token not echoed): expected pass; passed in the `go test` run below.
 - `greenspotter size --tree`: `controller` 7126 -> 6754 (still warns); `forgecomment` new at 377 (warns, as expected); `githubapp` 421 and `previewcheck` 388 unchanged.
+
+- `go test -count=1 ./internal/forgecomment/ ./internal/controller/ ./cmd/...` on the reviewed code (commit gates run no tests here, `mode rnd`): expected all ok; `ok internal/forgecomment 0.122s`, `ok internal/controller 10.220s`, `ok cmd 0.086s`. `make lint` passed again.
 
 ## Answers per group
 - `controller`: split (`forgecomment`); the rest a recorded partial boundary, and the CNPG clone not yet: its teardown names live in the reconcilers and `createOrUpdate` is `PreviewHandler`'s.
