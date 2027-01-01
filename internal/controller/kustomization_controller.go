@@ -17,6 +17,8 @@ import (
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+
+	"github.com/fredericrous/homelab-preview-operator/internal/forgecomment"
 )
 
 const (
@@ -58,8 +60,8 @@ type KustomizationReconciler struct {
 	// GitRepo is the "owner/repo" slug PR comments are posted to. Empty
 	// disables commenting.
 	GitRepo string
-	// GitProvider selects the forge API flavour: ProviderGitHub (default) or
-	// ProviderGitea, which Forgejo also speaks.
+	// GitProvider selects the forge API flavour: forgecomment.ProviderGitHub
+	// (default) or forgecomment.ProviderGitea, which Forgejo also speaks.
 	GitProvider string
 	// GitAPIBaseURL overrides the forge API root. Empty means api.github.com
 	// for GitHub, and for Gitea/Forgejo the host of the Flux GitRepository the
@@ -298,23 +300,23 @@ func (r *KustomizationReconciler) postPreviewComment(ctx context.Context, ks *ku
 	if err != nil {
 		return fmt.Errorf("resolving forge API endpoint: %w", err)
 	}
-	return PostPRComment(ctx, r.Client, r.ForgeTokenSecret, forge, prNumber, appName, previewURL, log)
+	return forgecomment.Post(ctx, r.Client, r.ForgeTokenSecret, forge, prNumber, appName, previewURL, log)
 }
 
 // forgeConfig resolves the forge the PR lives on. For Gitea/Forgejo with no
 // explicitly configured API base URL, the host is taken from the Flux
 // GitRepository the Kustomization syncs from, so a self-hosted instance needs
 // no extra configuration beyond --git-provider=gitea.
-func (r *KustomizationReconciler) forgeConfig(ctx context.Context, ks *kustomizev1.Kustomization) (ForgeConfig, error) {
-	cfg := ForgeConfig{
+func (r *KustomizationReconciler) forgeConfig(ctx context.Context, ks *kustomizev1.Kustomization) (forgecomment.Config, error) {
+	cfg := forgecomment.Config{
 		Provider:   r.GitProvider,
 		APIBaseURL: r.GitAPIBaseURL,
 		Repo:       r.GitRepo,
 	}
 	if cfg.Provider == "" {
-		cfg.Provider = ProviderGitHub
+		cfg.Provider = forgecomment.ProviderGitHub
 	}
-	if cfg.Provider != ProviderGitea || cfg.APIBaseURL != "" {
+	if cfg.Provider != forgecomment.ProviderGitea || cfg.APIBaseURL != "" {
 		return cfg, nil
 	}
 
@@ -322,7 +324,7 @@ func (r *KustomizationReconciler) forgeConfig(ctx context.Context, ks *kustomize
 	if err != nil {
 		return cfg, err
 	}
-	baseURL, err := apiBaseURLFromCloneURL(cloneURL)
+	baseURL, err := forgecomment.APIBaseURLFromCloneURL(cloneURL)
 	if err != nil {
 		return cfg, err
 	}

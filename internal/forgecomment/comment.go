@@ -1,4 +1,6 @@
-package controller
+// Package forgecomment posts the preview-URL comment on a pull request, on
+// GitHub or Gitea/Forgejo.
+package forgecomment
 
 import (
 	"context"
@@ -18,13 +20,15 @@ import (
 )
 
 const (
-	commentMarker = "<!-- preview-operator-comment -->"
-
 	// ProviderGitHub selects the GitHub REST API (api.github.com).
 	ProviderGitHub = "github"
 	// ProviderGitea selects the Gitea REST API. Forgejo is a Gitea fork and
 	// serves the same /api/v1 surface, so self-hosted Forgejo uses this too.
 	ProviderGitea = "gitea"
+)
+
+const (
+	commentMarker = "<!-- preview-operator-comment -->"
 
 	// githubAPIBaseURL is the default API root for ProviderGitHub.
 	githubAPIBaseURL = "https://api.github.com"
@@ -41,8 +45,8 @@ const (
 	maxUserBodyBytes = 1 << 20
 )
 
-// ForgeConfig identifies the forge hosting the pull request to comment on.
-type ForgeConfig struct {
+// Config identifies the forge hosting the pull request to comment on.
+type Config struct {
 	// Provider is ProviderGitHub or ProviderGitea. Empty means ProviderGitHub.
 	Provider string
 	// APIBaseURL is the API root. Empty defaults to https://api.github.com for
@@ -76,7 +80,7 @@ type commentClient interface {
 }
 
 // newCommentClient builds the client for the configured provider.
-func newCommentClient(cfg ForgeConfig, token string) (commentClient, error) {
+func newCommentClient(cfg Config, token string) (commentClient, error) {
 	switch cfg.Provider {
 	case "", ProviderGitHub:
 		return newGitHubClient(cfg.APIBaseURL, token), nil
@@ -90,15 +94,15 @@ func newCommentClient(cfg ForgeConfig, token string) (commentClient, error) {
 	}
 }
 
-// PostPRComment posts or updates the preview-URL comment on the PR, using the
+// Post posts or updates the preview-URL comment on the PR, using the
 // forge token held by the operator-chosen Secret tokenRef.
-func PostPRComment(ctx context.Context, k8sClient client.Client, tokenRef types.NamespacedName, forge ForgeConfig, prNumber, appName, previewURL string, log logr.Logger) error {
+func Post(ctx context.Context, k8sClient client.Client, tokenRef types.NamespacedName, cfg Config, prNumber, appName, previewURL string, log logr.Logger) error {
 	token, err := getForgeToken(ctx, k8sClient, tokenRef)
 	if err != nil {
 		return fmt.Errorf("getting forge token: %w", err)
 	}
 
-	forgeClient, err := newCommentClient(forge, token)
+	forgeClient, err := newCommentClient(cfg, token)
 	if err != nil {
 		return err
 	}
@@ -106,18 +110,18 @@ func PostPRComment(ctx context.Context, k8sClient client.Client, tokenRef types.
 	body := buildCommentBody(appName, prNumber, previewURL)
 	ctx = logr.NewContext(ctx, log)
 
-	existing, err := forgeClient.FindComment(ctx, forge.Repo, prNumber)
+	existing, err := forgeClient.FindComment(ctx, cfg.Repo, prNumber)
 	if err != nil {
 		return fmt.Errorf("finding existing comment (token Secret %s): %w", tokenRef, err)
 	}
 
 	if existing != nil {
 		log.Info("Updating existing PR comment", "pr", prNumber, "commentID", existing.ID)
-		return forgeClient.UpdateComment(ctx, forge.Repo, existing.ID, body)
+		return forgeClient.UpdateComment(ctx, cfg.Repo, existing.ID, body)
 	}
 
 	log.Info("Creating new PR comment", "pr", prNumber)
-	return forgeClient.CreateComment(ctx, forge.Repo, prNumber, body)
+	return forgeClient.CreateComment(ctx, cfg.Repo, prNumber, body)
 }
 
 // getForgeToken reads the forge API token from the Secret tokenRef, under the
@@ -153,12 +157,12 @@ func buildCommentBody(appName, prNumber, previewURL string) string {
 		commentMarker, appName, prNumber, previewURL, previewURL)
 }
 
-// apiBaseURLFromCloneURL derives a forge's web origin from a git clone URL, so
+// APIBaseURLFromCloneURL derives a forge's web origin from a git clone URL, so
 // a self-hosted Gitea/Forgejo needs no explicit API base URL: the Flux
 // GitRepository already points at the host. Both https:// and SSH (including
 // the scp-like git@host:owner/repo.git form) clone URLs are accepted; the
 // result is always an https:// origin with no path.
-func apiBaseURLFromCloneURL(cloneURL string) (string, error) {
+func APIBaseURLFromCloneURL(cloneURL string) (string, error) {
 	trimmed := strings.TrimSpace(cloneURL)
 	if trimmed == "" {
 		return "", fmt.Errorf("empty git clone URL")
@@ -210,7 +214,7 @@ type restCommentClient struct {
 
 	// ownLogin is the token's account login, resolved lazily by tokenLogin and
 	// set only on success. It is not synchronised: a client is built per
-	// PostPRComment call and is not safe for concurrent use.
+	// Post call and is not safe for concurrent use.
 	ownLogin string
 }
 
