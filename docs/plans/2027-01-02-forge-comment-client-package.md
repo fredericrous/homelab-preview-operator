@@ -13,7 +13,7 @@ plan-id: p-01MB9T656WAJZS1B9DY53MDX2M
 **Verdicts:** 1 approve-with-changes; 2 carried; words 430 → 547 (×1.27).
 👉 **Decide:** none — approved by the programme (a ticket run).
 **Changed by review:** sources named; size warnings expected in both packages; `go doc` surface check added.
-Round 1: architect, backend, lang:go, po, tui, unix (sonnet). codex: not run, unattended ticket session.
+Round 1: architect, backend, lang:go, po, tui, unix (sonnet). codex (gpt, high): approve, no findings.
 
 ## Picture
 ```
