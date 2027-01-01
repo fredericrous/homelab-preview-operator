@@ -48,7 +48,7 @@ Unchanged: same HTTP requests, same comment body and marker, same errors and log
 Exported surface of `forgecomment`: `Config{Provider, APIBaseURL, Repo}`, `Post(ctx, k8sClient, tokenRef, cfg, prNumber, appName, previewURL, log)`, `APIBaseURLFromCloneURL`, `ProviderGitHub`, `ProviderGitea`. Everything else stays unexported. `ForgeConfig` becomes `forgecomment.Config` and `PostPRComment` becomes `forgecomment.Post`.
 
 ## Phases
-- [ ] Phase 1 — move the client and its tests, point the callers at it: `internal/forgecomment/comment.go` (from `internal/controller/forge_comment.go`), `internal/forgecomment/gitea.go` (from `internal/controller/gitea_comment.go`), `internal/forgecomment/github.go` (from `internal/controller/github_comment.go`), with `internal/controller/gitea_comment_test.go` and `internal/controller/github_comment_test.go` moved to the new test files, `internal/forgecomment/comment_test.go`, `internal/forgecomment/gitea_test.go`, `internal/forgecomment/github_test.go`, `internal/controller/kustomization_controller.go`, `internal/controller/forge_comment_test.go` (keeps the reconciler's `shouldPostComment` and `forgeConfig` tests, with `forgeScheme` and `previewKustomization`; `forgecomment` tests get their own corev1-only scheme helper, take `serveUser`, `testTokenRef` and `captureSink`, and `typeName` returns `*forgecomment.` names), `cmd/main.go`
+- [x] Phase 1 — move the client and its tests, point the callers at it: `internal/forgecomment/comment.go` (from `internal/controller/forge_comment.go`), `internal/forgecomment/gitea.go` (from `internal/controller/gitea_comment.go`), `internal/forgecomment/github.go` (from `internal/controller/github_comment.go`), with `internal/controller/gitea_comment_test.go` and `internal/controller/github_comment_test.go` moved to the new test files, `internal/forgecomment/comment_test.go`, `internal/forgecomment/gitea_test.go`, `internal/forgecomment/github_test.go`, `internal/controller/kustomization_controller.go`, `internal/controller/forge_comment_test.go` (keeps the reconciler's `shouldPostComment` and `forgeConfig` tests, with `forgeScheme` and `previewKustomization`; `forgecomment` tests get their own corev1-only scheme helper, take `serveUser`, `testTokenRef` and `captureSink`, and `typeName` returns `*forgecomment.` names), `cmd/main.go`
 
 ## Verification
 - `go build ./...`, `go vet ./...`, `make lint`, `go test ./internal/forgecomment/ ./internal/controller/ ./cmd/...` pass; the test function names before and after are the same set.
@@ -56,6 +56,19 @@ Exported surface of `forgecomment`: `Config{Provider, APIBaseURL, Repo}`, `Post(
 - The moved tests drive `Post` against a fake forge (`httptest`): create, update, ownership, token not echoed.
 - `greenspotter size --tree` shows the new `controller` line count and the `forgecomment` line count. Both are expected to warn (`forgecomment` starts at about 370, over the 300 mark): record the real numbers, and `forgecomment` as a recorded partial boundary, one client behind one entry point.
 - The ticket's Resolution (homelab, `docs/programmes/follow-ups/t237-preview-operator-file-size-warnings.md`) gives one answer each for `controller`, `githubapp` and `previewcheck`, with the new size lines.
+
+## Verification results (2027-01-02, relais run-6640ac4e3f300-6c59, commit 78793ea2)
+- `go build ./...`, `go vet ./...`: expected pass; passed. `make lint`: expected pass; passed (37 s).
+- Test names in `controller` before (182) against `controller` + `forgecomment` after: expected the same set; identical.
+- `go doc -all ./internal/forgecomment`: expected five symbols; `Config`, `Post`, `APIBaseURLFromCloneURL`, `ProviderGitHub`, `ProviderGitea`, nothing else.
+- Moved tests drive `Post` against an `httptest` forge (create, update, ownership, token not echoed): ran in the commit and relais gates; passed.
+- `greenspotter size --tree`: `controller` 7126 -> 6754 (still warns); `forgecomment` new at 377 (warns, as expected); `githubapp` 421 and `previewcheck` 388 unchanged.
+
+## Answers per group
+- `controller`: split (`forgecomment`); the rest a recorded partial boundary, and the CNPG clone not yet: its teardown names live in the reconcilers and `createOrUpdate` is `PreviewHandler`'s.
+- `forgecomment`: no change; one client behind one entry point, 77 lines over the mark.
+- `githubapp`: no change; one cohesive package (App auth and check runs) behind a narrow surface.
+- `previewcheck`: no change; one file of pure verdict logic, nothing a split would hide.
 
 ## Decision log
 - 2027-01-02 — split the forge client rather than the CNPG clone, because the client already has one caller and one entry, while moving the clone needs teardown naming moved with it.
