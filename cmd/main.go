@@ -30,6 +30,7 @@ import (
 	previewv1 "github.com/fredericrous/homelab-preview-operator/api/v1"
 	"github.com/fredericrous/homelab-preview-operator/internal/controller"
 	"github.com/fredericrous/homelab-preview-operator/internal/enrichment"
+	"github.com/fredericrous/homelab-preview-operator/internal/forgecomment"
 	"github.com/fredericrous/homelab-preview-operator/internal/githubapp"
 )
 
@@ -81,7 +82,7 @@ func parseFlags() (*operatorFlags, zap.Options) {
 			"Enabling this will ensure there is only one active controller manager.")
 	flag.StringVar(&flags.previewDomain, "preview-domain", "daddyshome.fr", "The domain for preview URLs.")
 	flag.StringVar(&flags.gitRepo, "github-repo", "fredericrous/homelab", "The repository (owner/repo) for posting PR comments.")
-	flag.StringVar(&flags.gitProvider, "git-provider", controller.ProviderGitHub,
+	flag.StringVar(&flags.gitProvider, "git-provider", forgecomment.ProviderGitHub,
 		"The forge API flavour to post PR comments with: github or gitea (Forgejo speaks the Gitea API).")
 	flag.StringVar(&flags.gitAPIBaseURL, "git-api-base-url", "",
 		"The forge API base URL. Defaults to https://api.github.com for github, "+
